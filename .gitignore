@@ -12,3 +12,4 @@ _removed_video_20261128/
 *.out
 *.err
 nightcore_agent/compare/*.mp3
+*.bundle
