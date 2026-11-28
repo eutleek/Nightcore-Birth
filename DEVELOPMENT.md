@@ -1,0 +1,275 @@
+# Nightcore 转换工具 — 开发档案
+
+版本：v7（2026-11-28）
+项目目录：`C:\Users\biaoj\WorkBuddy\2026-11-28-10-22-21`
+运行入口：`nightcore_agent\start_nightcore.bat`（或 `.venv\Scripts\python.exe nightcore_agent\server.py 8765`）
+
+---
+
+## 一、项目概览
+
+**定位**：单机版 Nightcore 音频转换工具。上传一首自己有权处理的音乐，自动完成分析与变速变调、响度处理、质检，导出 MP3 + WAV + 处理报告，全程文件不出本机。
+
+**能力边界**（v7 起）：
+
+| 做 | 不做 |
+|---|---|
+| 单曲转换、批量串行转换 | 人声/伴奏分离、混音、母带重制 |
+| 参考音频反推参数（复刻别人成品） | 音乐视频渲染（已于 v7 移除，见附录） |
+| NCM（网易云）自动解码 | 账号、云端存储、多用户 |
+| A-B 同步试听、频谱对比、BPM 估计 | 自动抓取网络音频 |
+
+**技术栈**
+
+- Python 3.13.14（`.venv`），运行时只用标准库 `http.server` / `threading` / `subprocess` / `json`
+- 数值计算：NumPy 2.5.5（BPM、频谱、互相关）
+- 音频处理：FFmpeg（通过 `imageio-ffmpeg` 定位，本机实际为 gyan.dev 9.0.2 essentials 构建，含 `libmp3lame` 与 `librubberband`）
+- NCM 解码：`ncmdump` 0.1.1；音频标签：`mutagen` 1.48.1
+- 前端：单文件 HTML + 原生 JS + SVG，无框架、无构建步骤
+
+**启动**
+
+```bat
+nightcore_agent\start_nightcore.bat
+```
+
+等价的命令行：`python nightcore_agent\server.py 8765 --no-browser`。服务只绑定 `127.0.0.1`，默认端口 8765。
+
+---
+
+## 二、目录结构
+
+```
+2026-11-28-10-22-21\
+├─ .venv\                     Python 3.13 虚拟环境
+├─ requirements.txt           运行依赖（与 .venv 实测版本一致）
+├─ DEVELOPMENT.md             本文件
+├─ Nightcore_全文.txt         最初的需求方案（由 Nightcore.docx 提取）
+├─ .workbuddy\memory\         每日工作记录
+├─ _removed_video_20261128\   v7 移除的视频扩展存档（未删除，可随时恢复）
+└─ nightcore_agent\
+   ├─ core.py        973 行   分析 / 变速变调 / 响度 / 质检 / 导出 / 索引 / 清理
+   ├─ server.py      912 行   HTTP 服务 + 全部前端（HTML 内嵌在模块字符串里）
+   ├─ start_nightcore.bat     双击启动
+   ├─ state.json             任务索引（运行时生成，可删，删后历史任务不再显示）
+   ├─ compare\               两个实测对比案例报告 + 对方成品 MP3
+   ├─ 项目调研_借鉴点.md      Suncore / Stayput 两个同类项目的实现分析与借鉴排序
+   ├─ uploads\               上传原文件（按 job_id 命名）
+   └─ results\               每个任务的 WAV / MP3 / 报告
+```
+
+---
+
+## 三、处理管线
+
+### 阶段 1 · 上传
+
+`POST /api/upload`，文件走 `application/octet-stream` + `X-File-Name` 头（URL 编码），上限 300 MB。落盘为 `uploads/{job_id}_{安全文件名}`，`safe_filename()` 去掉路径与非法字符。若扩展名是 `.ncm`，立刻用 `ncmdump` 解出 MP3，任务标记 `decoded_from_ncm`。
+
+### 阶段 2 · 分析（`core.analyze`）
+
+| 项 | 来源 |
+|---|---|
+| 有效性、时长、编码、采样率、声道 | `ffmpeg -i` 的 stderr，正则解析 `Duration` 与 `Stream ... Audio:` |
+| 综合响度、真峰值、LRA、阈值 | `loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json` 扫一遍，取 `input_*` |
+| 削波 | 真峰值 > 0 dBTP |
+| BPM | `estimate_bpm()` |
+
+`estimate_bpm()`：4 kHz 单声道取前 90 秒 → 25 ms 帧短时能量 → 正向差分得 onset 强度 → 归一化后自相关 → 在 50–200 BPM 对应 lag 区间找峰值 → 折叠到 80–160。纯音或无节拍返回 `None`。质检时用 `with_bpm=False` 省掉这一步。
+
+### 阶段 3 · 变速变调（`_speed_chain`）
+
+两个引擎，数学上互相独立：
+
+```
+ratio = 2^(extra_semitones/12)          # 额外半音的频率倍数
+linked = (speed if pitch_link else 1) * ratio
+```
+
+- **Rubber Band（默认）**：`rubberband=tempo={speed}:pitch={linked}:transients=crisp`。tempo 与 pitch 分开控制，音质最接近 Stayput 的 WSOLA 思路。
+- **FFmpeg asetrate（旧引擎）**：改采样率同时改音高与时长，再用 `atempo` 把时长补回目标速度。
+  - 联动：`asetrate=sr*linked, aresample, atempo=1/ratio`
+  - 保调：`asetrate=sr*ratio, aresample, atempo=speed/ratio`
+
+### 阶段 4 · 响度与防爆音（`_render` / `_filter_chain`）
+
+默认两遍 loudnorm：第一遍在**变速链之后**测量实测值（`measured_I/measured_TP/measured_LRA/measured_thresh/offset`），第二遍带实测值用 `linear=true` 精准归一化。
+
+**关键约定**：两遍模式不再追加 `alimiter`。实测加上 limiter 会把 −16 LUFS 抬到 −14，破坏精准目标；单遍或关闭标准化时才用 `alimiter`（阈值按真峰值目标换算线性幅度）。测量失败自动降级为单遍。
+
+输出先写 `pcm_s16le` WAV（采样率沿用原文件），再由 WAV 转 MP3：`libmp3lame` + `-q:a 2`（VBR，约 190 kbps），或 128/192/320 CBR。
+
+### 阶段 5 · 质检与返工（`_quality_check`）
+
+判定项：
+
+1. 输出可解码（再次跑 `analyze`）。
+2. 时长比 `原时长 / 输出时长` 与设定速度的偏差 ≤ 0.08。
+3. 真峰值 > −0.3 dBTP 判削波失败；高于目标 +1 dB 只记警告。
+
+不通过时把速度下调 0.03 重渲，最多三次。三次仍不过 → 任务状态 `warning`，成品照样导出，报告写明 `REWORK（已重试 2 次）`。这样既不隐瞒问题，也不让用户拿不到文件。
+
+### 阶段 6 · 导出
+
+结果目录留一份固定名（`nightcore_version.wav/.mp3/nightcore_report.txt`），同时复制到桌面**当天日期**文件夹，命名：
+
+```
+YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
+```
+
+`semitones` = 速度联动 + 额外微调（保调时联动为 0）。重名自动追加 `_2`、`_3`。文件夹与文件名里的日期在每次处理开始时刷新，跨天运行不会写错目录（v7 修复，旧版写死 `20261128`）。
+
+---
+
+## 四、辅助能力
+
+**参考音频反推（`match_reference`）**：把对方的成品按候选倍率 `r ∈ [1.00, 1.35]`（步长 0.01）用 `asetrate=44100/r` 反向还原，与原版前 12 秒做 FFT 互相关，取归一化相关系数最高者。相关系数 ≥ 0.8 可信度高，≥ 0.5 认为可能同曲。两个真实案例分别命中 0.948（1.15×）与 0.986（1.10×）。计算量约 36 次 FFmpeg 解码，耗时数十秒，前端有明确提示。
+
+**批量（`start_batch`）**：单独线程串行调用 `_process`，避免多路 FFmpeg 抢 CPU；每个任务状态仍可单独查，批次状态走 `batch_status`。
+
+**A-B 同步试听（v7 重写）**：见第六节。
+
+**频谱对比（`spectrum_data`）**：22.05 kHz 单声道、4096 点 FFT、对数分 48 段（20 Hz–11 kHz），dB 归一化并截断 −80 dB 噪声底，前端画成双曲线 SVG（虚线原版、实线成品）。取样窗口 120 秒（v7 由 60 秒放宽）。
+
+---
+
+## 五、HTTP 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 主页面（HTML 内嵌于 server.py） |
+| POST | `/api/upload` | 上传原文件，返回 `job_id` |
+| POST | `/api/reference` | 上传参考音频，返回 `ref_id` |
+| POST | `/api/match` | 反推参考音频倍率，结果写入任务 |
+| POST | `/api/process` | 提交单曲转换（参数见下） |
+| POST | `/api/batch` | 批量转换，返回 `batch_id` |
+| GET | `/api/status?job=` | 任务状态、分析、报告、导出文件名 |
+| GET | `/api/batch_status?id=` | 批次进度与各项状态 |
+| GET | `/api/spectrum?job=` | 原版与成品的 48 段频谱 |
+| GET | `/api/audacity?job=` | 用 Audacity 打开成品 WAV |
+| POST | `/api/cleanup` | 按天数清理旧任务文件（v7 新增） |
+| GET | `/file/{job}/{name}` | 结果目录内三个固定名文件 |
+| GET | `/original/{job}` | 原版音频（A-B 的 A 轨） |
+| GET | `/export/{job}/{kind}` | 桌面导出文件下载，带 UTF-8 文件名 |
+| GET | `/ffmpeg-check` | FFmpeg 可用性与版本（诊断用） |
+
+转换参数（`/api/process`、`/api/batch` 共用）：`speed`（1.05–1.5）、`pitch_link`、`normalize`、`two_pass`、`limit`、`tp_target`（−6…−0.5）、`lufs_target`（−23…−9）、`engine`（默认 `rubberband`，v7 修正）、`extra_semitones`（±12）、`mp3_bitrate`。
+
+音频传输统一走 `_serve_audio`，支持 `Range` 分段（206 + `Content-Range`），大文件不再整读内存，播放器可拖动。
+
+---
+
+## 六、前端结构与 A-B 播放器
+
+页面卡片顺序：① 上传 → ② 参考音频匹配 → ③ 转换参数 → ④ 原始分析 → ⑤ 结果（试听 / A-B / 频谱 / 报告）→ B 批量 → ⑦ 任务与清理。前端状态全部在内存变量里，无本地存储依赖。
+
+**v7 修掉的播放按钮 bug（旧实现两个硬伤）**
+
+1. 两条 `<audio controls>` 各自挂了 `play`/`pause` 监听，去调用对方的 `play()`/`pause()`，用一个同步布尔 `abSyncing` 防重入。事件是异步派发的，标志早已复位，于是 A 播→B 播→A 播……形成回环；用户点原生播放键时经常变成"点了没反应"或立刻被另一条轨道的 `pause` 打断。
+2. 两条轨道都挂 `timeupdate`，每条都无条件把另一条的 `currentTime` 设成"自己换算后的位置"。`timeupdate` 每秒约 4 次，两条轨道互相拉扯、反复 seek，表现为进度条抖动、声音卡顿甚至停住。
+
+**新实现**
+
+- 隐藏原生控件（`.ab-hidden`），改用页面自己的 ▶ / ⏸ / 进度条，播放状态只有一个来源，不再有跨元素 play/pause 事件。
+- 单一时间轴：以 A（原版）的秒数为准，B 的目标位置 = `A.currentTime / speed`。
+- `requestAnimationFrame` 轮询校正，容差 0.15 秒；只有漂移超容差才把 B 校准一次，且校准期间设 `abSeeking` 跳过后续校正，不会每帧 seek。
+- 播放中 seek 允许（浏览器会继续播放），暂停、结束、拖动滑杆状态一致；"B 轨同时播放"可关掉，单独听原版。
+- 载入成品时 `abLoad(job)` 重置两条轨并刷新时长显示（`A 0:00 / 7:11`、`B 0:00 / 6:15` 各自独立显示真实时长）。
+
+---
+
+## 七、状态、并发与运维
+
+**任务索引 `state.json`**
+
+- 每次建任务、每次处理结束（成功或失败）都写一次；先写 `.tmp` 再替换，避免半截文件。
+- 启动时 `_load_state()` 恢复历史任务；上次没跑完（`uploaded` / `processing` / `queued`）的一律标成 `failed`，错误写"服务重启，任务中断，请重新提交"，不会永远卡在进度条。
+- 只存可 JSON 序列化的公开字段（`_PERSIST_KEYS`），`ref:` 开头的参考音频条目不入库。
+- 批次（`BATCHES`）仍只在内存，重启后批次视图失效，但单任务记录仍在。
+
+**清理 `/api/cleanup`**
+
+按 `created_at` 找超过 N 天（1–365，默认 14）的任务，删除其 `uploads` 原文件与 `results` 目录，并从索引移除；**桌面导出文件夹里的成品不动**，那是用户交付物。前端"任务与清理"卡片手动触发，不做定时删除。
+
+**并发模型**：`ThreadingHTTPServer`，一个请求一个线程；单曲转换各自起后台线程；批量串行；所有 `JOBS`/`BATCHES` 读写加 `LOCK`。适合单用户本机，不做多进程/队列。
+
+**日志**：`start_nightcore.bat` 启动时控制台即日志；隐藏窗口启动可重定向到 `server.out.log` / `server.err.log`（已忽略进 git）。
+
+---
+
+## 八、参数默认值与行业标准
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| 速度 | 1.15× | 柔和复刻；预设可选 1.10 / 1.15 / 1.18 / 1.28 / 1.35 |
+| 音高 | 联动 | 12·log2(1.15) ≈ +2.42 半音 |
+| 引擎 | Rubber Band | 备选 asetrate |
+| 响度 | −16 LUFS | Apple Music 标准；可选 −14 Spotify/YouTube、−13 Amazon、−18 播客、−23 EBU R128 |
+| 真峰值 | −1.5 dBTP | 可调 −6…−0.5 |
+| MP3 | VBR q2（约 190k） | 可选 320 / 192 / 128 CBR |
+| 输出 | WAV + MP3 + 报告 | |
+
+Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组模板约加速 25–30%（160–180 BPM），维基百科现代定义约 35%（≈ +5 半音）。所以速度上限开到 1.5×，前端在下拉里标注归属。响度是真有国际标准的部分（ITU-R BS.1770 / EBU R128），工具按目标平台给预设。
+
+---
+
+## 九、测试与验证记录（v7）
+
+用 6 秒双正弦合成音频走完整链路，结果：
+
+- 上传 → 转换 → 质检全通，`status=done`，引擎 `rubberband`（未传 engine 时后端默认值生效）
+- 时长比 1.149（目标 1.150），响度 −16.02 LUFS，真峰值 −12.79 dBTP
+- 导出三件套落到桌面日期文件夹，报告含"速度倍率: 1.150x"与 `PASS`
+- `Range: bytes=0-999` → 206、1000 字节、`Content-Range: 0-999/52642`
+- `/original/{job}` 200
+- 退役接口 `/studio/`、`/api/video/status`、`/videofile/`、`/videoexport/` 全部 404
+- `/api/cleanup {days:365}` → 删除 0 个任务，`keep_days=365`
+- `state.json` 记录任务，重启读回正常
+- 页面内嵌 JS 通过 `node --check`（18,480 字符）
+
+测试产生的音频、任务目录与导出文件已清理。
+
+---
+
+## 十、变更记录
+
+| 版本 | 内容 |
+|---|---|
+| v1 | 按 `Nightcore.docx` 方案搭出 core + 标准库 Web UI + 启动脚本，端到端跑通 MP3/WAV/报告 |
+| v2 | 接入 Audacity「打开成品」按钮；自动探测 Audacity 4 安装路径 |
+| v3 | 「在 Audacity 中打开」完善；两案例对比报告（NCM 解码、反向变速互相关） |
+| v4 | 参考音频一键反推倍率；MP3 码率档位 |
+| v5 | BPM 估计；两遍精准 loudnorm（并发现 alimiter 会抬高响度，改为两遍时跳过） |
+| v6 | 频谱对比、A-B 试听（旧实现）、批量串行；响度标准预设；速度预设；Range 支持；NCM 上传；固定命名导出到桌面 |
+| v6.1 | 调研 Suncore / Stayput，落地 Rubber Band 引擎 + 独立半音微调 |
+| v6.2 | 试验 DJ 双 Deck 混音，后按用户要求完整回退 |
+| **v7** | 移除视频扩展；A-B 播放器重写修 bug；导出日期改为按天刷新；`state.json` 持久化 + 重启恢复；旧任务清理接口与卡片；后端引擎默认值对齐前端；去掉无效变量与重复分析；频谱窗口放宽到 120 秒；补 `requirements.txt`、`.gitignore`、本档案、git 仓库 |
+
+---
+
+## 十一、已知限制与待办
+
+1. **BPM 估计是节拍近似**：自相关法对弱节奏、变速电子乐会给出倍频/半频，报告里的数字只作参考。
+2. **Rubber Band 依赖 FFmpeg 构建**：换用不带 `librubberband` 的 FFmpeg 会直接渲染失败，`/ffmpeg-check` 只能看版本，不能探测滤镜可用性——可考虑启动时 `-filters | findstr rubberband` 自检并自动回退 asetrate。
+3. **state.json 无上限**：任务只增不减，长期使用建议定期点清理，或加"只保留最近 N 条索引"。
+4. **批次不持久化**：重启后批次进度视图丢失。
+5. **单进程**：长音频（>10 分钟）渲染期间 Web 仍可响应，但同一时刻多首会排队；没有取消任务的入口。
+6. **无鉴权**：只绑 `127.0.0.1`，本机任意程序可调用接口；不要改成 `0.0.0.0` 直接暴露。
+7. **导出目录是"当天"**：跨天不会自动合并旧目录，桌面会按日期分文件夹堆积，属预期行为。
+
+---
+
+## 附录 · 已移除的视频扩展（v7）
+
+原「音乐视频扩展」包含：FFmpeg `showfreqs` 频谱可视化（10 个预设、480p/720p/1080p、24/30/60fps、背景图、粒子层、暗角、`drawtext` 标题）、6 秒预览、MP4 导出，以及第三方 Sara Hoshino Visualizer（Node + FFmpeg 的浏览器可视化引擎，由 `/studio/` 静态托管）。
+
+v7 按要求只保留音乐转换，相关代码与素材完整移到 `_removed_video_20261128\`：
+
+| 文件/目录 | 内容 |
+|---|---|
+| `video.py` | 可视化渲染核心（15.7 KB） |
+| `video_results\` | 历史渲染成品与预览 MP4 |
+| `visualizer_engine\` | Sara Hoshino Visualizer 全量文件（含用户改过的 `visualizer.html/js`） |
+| `backgrounds\`、`viz_tmp\` | 临时背景与字幕文件 |
+
+对应后端路由（`/api/video/*`、`/videofile/`、`/videoexport/`、`/studio/`、`/progress`、`/audio`、`/export`）与前端卡片、脚本已从 `server.py` 删除，回归测试确认全部 404。要恢复，把 `video.py` 移回 `nightcore_agent\` 并恢复对应路由即可——但那意味着重新引入两套并行渲染路径，不建议。

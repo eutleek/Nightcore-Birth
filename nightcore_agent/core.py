@@ -1,0 +1,973 @@
+"""Nightcore 音频转换核心：分析、变速变调、质检、导出。"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import imageio_ffmpeg
+
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+BASE = Path(__file__).resolve().parent
+UPLOADS = BASE / "uploads"
+RESULTS = BASE / "results"
+UPLOADS.mkdir(exist_ok=True)
+RESULTS.mkdir(exist_ok=True)
+
+# 成品统一导出到桌面「当天日期」文件夹，文件名格式：日期_原名_速度_半音
+EXPORT_ROOT = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
+EXPORT_DIR = EXPORT_ROOT / time.strftime("%Y%m%d")
+_STATE_FILE = BASE / "state.json"
+# state.json 只存可 JSON 序列化的公开字段，不存线程/文件句柄类对象
+_PERSIST_KEYS = (
+    "id", "status", "progress", "message", "input_path", "input_name",
+    "decoded_from_ncm", "result_dir", "created_at", "analysis", "speed",
+    "engine", "extra_semitones", "linked_semitones", "semitones",
+    "tp_target", "lufs_target", "loudness_standard", "speed_standard",
+    "loudness_mode", "mp3_bitrate", "mp3_kbps", "output_duration", "outputs",
+    "export_dir", "export_files", "qc_notes", "qc_pass", "report", "error",
+    "match_result",
+)
+
+JOBS: dict[str, dict] = {}
+BATCHES: dict[str, dict] = {}
+LOCK = threading.Lock()
+
+
+def refresh_export_dir() -> Path:
+    """按当天日期刷新导出目录，跨天运行也能落到新的文件夹。"""
+    global EXPORT_DIR
+    today = EXPORT_ROOT / time.strftime("%Y%m%d")
+    if today != EXPORT_DIR:
+        EXPORT_DIR = today
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    return EXPORT_DIR
+
+
+def _persist() -> None:
+    """把任务索引写入 state.json：先写临时文件再替换，避免留下半截文件。"""
+    with LOCK:
+        snapshot = {
+            jid: {k: v for k, v in job.items() if k in _PERSIST_KEYS}
+            for jid, job in JOBS.items()
+            if not jid.startswith("ref:")
+        }
+    tmp = _STATE_FILE.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        tmp.replace(_STATE_FILE)
+    except OSError:
+        pass
+
+
+def _remove_path(value: str | None) -> int:
+    """删除任务文件/目录，返回删除的文件数；空路径直接跳过。"""
+    if not value:
+        return 0
+    path = Path(value)
+    if not path.exists():
+        return 0
+    try:
+        if path.is_dir():
+            count = len(list(path.iterdir()))
+            shutil.rmtree(path, ignore_errors=True)
+            return count
+        path.unlink()
+        return 1
+    except OSError:
+        return 0
+
+
+def _load_state() -> None:
+    """启动时恢复历史任务；上次没跑完的任务标为失败，避免一直卡在 processing。"""
+    if not _STATE_FILE.exists():
+        return
+    try:
+        raw = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    restored: dict[str, dict] = {}
+    for jid, job in raw.items():
+        if not isinstance(job, dict) or not job.get("input_path"):
+            continue
+        if job.get("status") in ("uploaded", "processing", "queued"):
+            job["status"] = "failed"
+            job["progress"] = 100
+            job["message"] = "处理失败"
+            job["error"] = "服务重启，任务中断，请重新提交"
+        restored[jid] = job
+    if restored:
+        with LOCK:
+            JOBS.update(restored)
+
+
+def cleanup_old(days: int = 14) -> dict:
+    """删除超过 days 天的任务文件（uploads / results），并从索引里移除。"""
+    cutoff = time.time() - max(1, int(days)) * 86400
+    with LOCK:
+        old_ids = [jid for jid, job in JOBS.items()
+                   if float(job.get("created_at") or 0) < cutoff]
+    removed_jobs = removed_files = 0
+    for jid in old_ids:
+        with LOCK:
+            job = JOBS.pop(jid, None)
+        if not job:
+            continue
+        removed_files += _remove_path(job.get("input_path"))
+        removed_files += _remove_path(job.get("result_dir"))
+        removed_jobs += 1
+    _persist()
+    return {"removed_jobs": removed_jobs, "removed_files": removed_files,
+            "keep_days": int(days)}
+
+
+_load_state()
+
+
+def _run(args: list[str], timeout: int = 1800) -> subprocess.CompletedProcess:
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "info", *args]
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def _duration_from_stderr(stderr: str) -> float | None:
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr)
+    if not m:
+        return None
+    h, mi, s = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + float(s)
+
+
+def _stream_from_stderr(stderr: str) -> tuple[str | None, int | None, str | None]:
+    m = re.search(
+        r"Stream #0:\d+[^:\n]*: Audio:\s*([^,\n]+),\s*(\d+)\s*Hz,\s*([^,\n]+)",
+        stderr,
+    )
+    if not m:
+        return None, None, None
+    codec, rate, channels = m.groups()
+    return codec.strip(), int(rate), channels.strip()
+
+
+def _loudnorm_stats(path: Path) -> dict:
+    proc = _run(
+        [
+            "-i", str(path),
+            "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+            "-f", "null", "-",
+        ]
+    )
+    m = re.search(r'\{\s*"input_i".*?\}', proc.stderr, re.S)
+    if not m:
+        return {}
+    try:
+        raw = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return {}
+    return {
+        "integrated_lufs": raw.get("input_i"),
+        "true_peak_dbtp": raw.get("input_tp"),
+        "loudness_range": raw.get("input_lra"),
+        "threshold": raw.get("input_thresh"),
+    }
+
+
+def estimate_bpm(path: Path, max_seconds: float = 90.0) -> float | None:
+    """用能量包络 onset + 自相关估计 BPM（约 50-200）。
+
+    取前 max_seconds 秒，降采样到单声道计算短时能量，做半波差分得到
+    onset 强度，再对 onset 序列做自相关，在 50-200 BPM 对应的 lag 范围
+    内找峰值。纯音/无节拍音频会返回 None。
+    """
+    import numpy as np
+
+    sr = 4000
+    hop = 100  # 25 ms @ 4 kHz
+    x = _pcm(path, None, max_seconds, sr)
+    if x.size < sr * 5:
+        return None
+    # 短时能量包络
+    n_frames = x.size // hop
+    if n_frames < 32:
+        return None
+    frames = x[: n_frames * hop].reshape(n_frames, hop)
+    energy = np.sqrt((frames ** 2).mean(axis=1) + 1e-9)
+    # onset 强度：能量的正向差分
+    onset = np.maximum(np.diff(energy), 0)
+    onset = onset - onset.mean()
+    if onset.std() < 1e-9:
+        return None
+    onset = onset / onset.std()
+    # 自相关
+    corr = np.correlate(onset, onset, mode="full")[onset.size - 1:]
+    fps = sr / hop  # 每秒帧数 = 40
+    # 60/fps 秒每帧；BPM -> lag(帧) = 60*fps/BPM
+    min_lag = max(1, int(60 * fps / 200))   # 200 BPM -> 12 帧
+    max_lag = min(corr.size - 1, int(60 * fps / 50))  # 50 BPM -> 48 帧
+    if max_lag <= min_lag:
+        return None
+    segment = corr[min_lag:max_lag + 1]
+    best_lag = int(np.argmax(segment)) + min_lag
+    if corr[best_lag] <= 0:
+        return None
+    bpm = 60.0 * fps / best_lag
+    # 折叠到 80-160 的常用区间（倍频/半频消歧）
+    while bpm < 80:
+        bpm *= 2
+    while bpm > 160:
+        bpm /= 2
+    return round(bpm, 1)
+
+
+def analyze(path: Path, with_bpm: bool = True) -> dict:
+    """分析输入音频，返回结构化结果。"""
+    proc = _run(["-i", str(path), "-f", "null", "-"])
+    stderr = proc.stderr
+    codec, sample_rate, channels = _stream_from_stderr(stderr)
+    duration = _duration_from_stderr(stderr)
+    stats = _loudnorm_stats(path) if proc.returncode == 0 else {}
+
+    clipping = False
+    try:
+        clipping = float(stats.get("true_peak_dbtp", "-99")) > 0.0
+    except (TypeError, ValueError):
+        pass
+
+    bpm = None
+    if with_bpm and proc.returncode == 0:
+        try:
+            bpm = estimate_bpm(path)
+        except Exception:  # noqa: BLE001
+            bpm = None
+
+    return {
+        "valid": proc.returncode == 0 and "Audio:" in stderr,
+        "duration": duration,
+        "codec": codec,
+        "sample_rate": sample_rate or 44100,
+        "channels": channels,
+        "loudness": stats,
+        "clipping": clipping,
+        "tempo_estimate": bpm,
+    }
+
+
+def _pcm(path: Path, af: str | None, seconds: float, sr: int) -> "object":
+    """解码音频前 seconds 秒为单声道 float 采样，供相关性分析使用。"""
+    import numpy as np
+    cmd = [FFMPEG, "-v", "error", "-i", str(path), "-t", str(seconds)]
+    if af:
+        cmd += ["-af", af]
+    cmd += ["-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
+    proc = subprocess.run(cmd, capture_output=True, timeout=600)
+    return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def spectrum_data(path: Path, max_seconds: float = 120.0) -> dict:
+    """计算平均频谱，按对数频率分到固定频段，返回 dB 归一化数据供前端画图。
+
+    original 与 nightcore 用同一坐标系（频率轴），便于观察 EQ / 高频变化。
+    """
+    import numpy as np
+
+    sr = 22050
+    x = _pcm(path, None, max_seconds, sr)
+    n_fft = 4096
+    if x.size < n_fft:
+        raise RuntimeError("音频过短，无法生成频谱")
+    # 分帧做 FFT，取平均幅度谱
+    hop = n_fft // 2
+    frames = []
+    for i in range(0, x.size - n_fft, hop):
+        w = x[i:i + n_fft] * np.hanning(n_fft)
+        frames.append(np.abs(np.fft.rfft(w)))
+    if not frames:
+        raise RuntimeError("音频过短，无法生成频谱")
+    spec = np.mean(frames, axis=0)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    # 对数频段边界：20Hz -> 11kHz，共 48 段
+    edges = np.logspace(np.log10(20), np.log10(11000), 49)
+    bands_db = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        mask = (freqs >= lo) & (freqs < hi)
+        val = float(np.sqrt(np.mean(spec[mask] ** 2))) if mask.any() else 0.0
+        db = 20 * np.log10(val + 1e-9)
+        bands_db.append(max(-80.0, db))  # 截断噪声下限，避免图上出现 -180 尖刺
+    centers = [float(np.sqrt(lo * hi)) for lo, hi in zip(edges[:-1], edges[1:])]
+    return {"bands": [round(v, 2) for v in bands_db],
+            "freqs": [round(c, 1) for c in centers]}
+
+
+def _spectrum_for_job(job_id: str) -> dict:
+    """返回某任务原版与成品的原始频谱（同一坐标系，可见整体频移）。"""
+    with LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise KeyError("任务不存在")
+    if "outputs" not in job:
+        raise RuntimeError("任务尚未完成，没有成品频谱")
+    result_dir = Path(job["result_dir"])
+    wav = result_dir / job["outputs"]["wav"]
+    if not wav.exists():
+        raise RuntimeError("成品文件不存在")
+    original = spectrum_data(Path(job["input_path"]))
+    output = spectrum_data(wav)
+    return {
+        "original": original,
+        "output": output,
+        "freqs": original["freqs"],
+    }
+
+
+def match_reference(original_path: Path, reference_path: Path,
+                    lo: float = 1.0, hi: float = 1.35) -> dict:
+    """反推参考音频相对原版的变速倍率。
+
+    对每个候选倍率 r，把参考音频按 1/r 反向变速变调还原后，与原版做
+    FFT 互相关；相关系数最高者即为对方所用倍率。返回倍率、半音与可信度。
+    """
+    import numpy as np
+    import math
+
+    a = _pcm(original_path, None, 12, 8000)
+    a = a - a.mean()
+    if a.size < 8000:
+        raise RuntimeError("原版音频过短，无法反推参数")
+    n = len(a)
+    best_corr, best_rate = -2.0, None
+    rate = lo
+    while rate <= hi + 1e-9:
+        af = f"asetrate={44100 / rate:.6f},aresample=44100"
+        b = _pcm(reference_path, af, 12, 8000)
+        b = b[:n]
+        if b.size < n:
+            b = np.pad(b, (0, n - b.size))
+        b = b - b.mean()
+        denom = float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+        if denom > 0:
+            cc = np.fft.ifft(np.fft.fft(a) * np.conj(np.fft.fft(b))).real
+            cc = np.concatenate([cc[-(n // 2):], cc[:n // 2]])
+            corr = float(np.max(cc) / denom)
+            if corr > best_corr:
+                best_corr, best_rate = corr, round(rate, 2)
+        rate = round(rate + 0.01, 4)
+
+    if best_rate is None:
+        raise RuntimeError("反推失败，无法读取参考音频")
+    semitones = 12 * math.log2(best_rate)
+    confidence = "高" if best_corr >= 0.8 else ("中" if best_corr >= 0.5 else "低")
+    return {
+        "speed": best_rate,
+        "semitones": round(semitones, 2),
+        "correlation": round(best_corr, 4),
+        "confidence": confidence,
+        "same_song": best_corr >= 0.5,
+        "message": (
+            "确认是同一首歌，反推结果可信" if best_corr >= 0.8 else
+            "可能是同一首歌，结果仅供参考" if best_corr >= 0.5 else
+            "两首音频相关性低，可能不是同一首歌或变速方式不同"
+        ),
+    }
+
+
+def loudness_standard_name(lufs: float) -> str:
+    """把常见响度目标映射到对应的流媒体/广播标准。"""
+    table = {
+        -14.0: "Spotify / YouTube 标准",
+        -16.0: "Apple Music 标准",
+        -13.0: "Amazon Music 标准",
+        -18.0: "播客常用标准",
+        -23.0: "EBU R128 广播标准",
+    }
+    return table.get(round(float(lufs), 1), "自定义目标")
+
+
+def speed_standard_name(speed: float) -> str:
+    """标注速度倍率相对 Nightcore 风格约定的位置。"""
+    if speed >= 1.33:
+        return "经典标准（约 +5 半音）"
+    if speed >= 1.25:
+        return "原始模板区间（25–30% 加速）"
+    if speed >= 1.10:
+        return "温和加速（流行的 sped-up 风格）"
+    return "轻度加速"
+
+
+def safe_filename(name: str) -> str:
+    name = os.path.basename(name.replace("\\", "/"))
+    name = re.sub(r"[^\w.\-]+", "_", name, flags=re.UNICODE)
+    return name or "input.mp3"
+
+
+def _unique_export_name(stem: str, ext: str) -> str:
+    """返回不与桌面导出文件夹内现有文件冲突的文件名。"""
+    name = f"{stem}{ext}"
+    i = 2
+    while (EXPORT_DIR / name).exists():
+        name = f"{stem}_{i}{ext}"
+        i += 1
+    return name
+
+
+def export_names(input_name: str, speed: float, semitones: float) -> dict:
+    """按固定格式生成三个导出文件名：日期_原名_速度_半音。"""
+    refresh_export_dir()
+    stem = Path(safe_filename(input_name)).stem
+    base = f"{time.strftime('%Y%m%d')}_{stem}_{speed:.2f}x_{semitones:+.2f}半音"
+    return {
+        "wav": _unique_export_name(base, ".wav"),
+        "mp3": _unique_export_name(base, ".mp3"),
+        "report": _unique_export_name(base, ".txt"),
+    }
+
+
+def copy_exports(sources: dict, names: dict) -> dict:
+    """把 WAV / MP3 / 报告复制到桌面导出文件夹，返回实际文件名。"""
+    refresh_export_dir()
+    done = {}
+    for kind, src in sources.items():
+        target = EXPORT_DIR / names[kind]
+        shutil.copy2(src, target)
+        done[kind] = target.name
+    return done
+
+
+def find_audacity() -> str | None:
+    """查找本机 Audacity 可执行文件。"""
+    found = shutil.which("audacity")
+    if found:
+        return found
+    roots = [
+        Path(os.environ.get("ProgramFiles", "")),
+        Path(os.environ.get("ProgramFiles(x86)", "")),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "MuseHub" / "apps",
+    ]
+    for root in roots:
+        if not root.exists():
+            continue
+        for pattern in ("Audacity 4/bin/Audacity4.exe",
+                        "Audacity/audacity.exe", "audacity/audacity.exe",
+                        "**/Audacity4.exe", "**/audacity.exe"):
+            hits = sorted(glob.glob(str(root / pattern), recursive=True))
+            if hits:
+                return hits[0]
+    return None
+
+
+def open_in_audacity(job_id: str) -> str:
+    """用 Audacity 打开该任务的 WAV 成品，返回可执行路径。"""
+    exe = find_audacity()
+    if not exe:
+        raise RuntimeError("未找到 Audacity，请确认已安装，或告诉我它的安装路径")
+    with LOCK:
+        job = JOBS.get(job_id)
+    if not job or "outputs" not in job:
+        raise RuntimeError("任务尚未完成，没有可打开的成品")
+    wav = Path(job["result_dir"]) / job["outputs"]["wav"]
+    if not wav.exists():
+        raise RuntimeError("成品文件不存在")
+    subprocess.Popen([exe, str(wav)], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    return exe
+
+
+def _speed_chain(sample_rate: int, speed: float, pitch_link: bool,
+                 engine: str = "asetrate", extra_semitones: float = 0.0) -> str:
+    """构建变速/变调链。
+
+    engine=rubberband：tempo 与 pitch 独立，音质更好（对标 WSOLA）。
+    engine=asetrate  ：原引擎，改采样率实现，可能有金属感。
+
+    联动时 pitch 随 speed 上升，再叠加 extra_semitones；保调时 pitch 只取额外半音。
+    """
+    ratio = 2 ** (extra_semitones / 12.0)  # 额外半音对应的频率倍数
+    linked = (speed if pitch_link else 1.0) * ratio
+
+    if engine == "rubberband":
+        # rubberband 的 tempo / pitch 互相独立，无需 atempo 补偿
+        return (f"rubberband=tempo={speed:.6f}:pitch={linked:.6f}:"
+                "transients=crisp")
+
+    # 旧引擎：asetrate 同时改时长和音高，用 atempo 把时长补回目标速度
+    parts: list[str] = []
+    if pitch_link:
+        parts.append(f"asetrate={sample_rate}*{linked:.6f}")
+        parts.append(f"aresample={sample_rate}:resampler=swr")
+        if abs(ratio - 1.0) > 1e-6:
+            parts.append(f"atempo={1.0 / ratio:.6f}")
+    else:
+        if abs(ratio - 1.0) > 1e-6:
+            parts.append(f"asetrate={sample_rate}*{ratio:.6f}")
+            parts.append(f"aresample={sample_rate}:resampler=swr")
+        parts.append(f"atempo={speed / ratio:.6f}")
+    return ",".join(parts)
+
+
+def _measure_for_loudnorm(path: Path, tp_target: float,
+                          pre_af: str | None = None,
+                          lufs_target: float = -16.0) -> dict:
+    """第一遍：测量 loudnorm 参数。pre_af 为变速链，测量变速后的音频。"""
+    ln = (f"loudnorm=I={lufs_target:.2f}:TP={tp_target:.2f}:LRA=11:"
+          "print_format=json")
+    af = f"{pre_af},{ln}" if pre_af else ln
+    proc = _run(["-i", str(path), "-af", af, "-f", "null", "-"])
+    m = re.search(r'\{\s*"input_i".*?\}', proc.stderr, re.S)
+    if not m:
+        return {}
+    try:
+        raw = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return {}
+    # 不同 FFmpeg 版本第二遍用 offset 或 target_offset，统一补上
+    if raw.get("offset") in (None, ""):
+        raw["offset"] = raw.get("target_offset")
+    keys = ("input_i", "input_tp", "input_lra", "input_thresh", "offset")
+    if any(raw.get(k) in (None, "", "-inf", "inf", "nan") for k in keys):
+        return {}
+    return raw
+
+
+def _filter_chain(sample_rate: int, speed: float, pitch_link: bool,
+                  normalize: bool, limit: bool, tp_target: float = -1.5,
+                  measured: dict | None = None,
+                  lufs_target: float = -16.0,
+                  engine: str = "asetrate",
+                  extra_semitones: float = 0.0) -> tuple[str, str]:
+    """构建音频滤镜链，返回 (滤镜字符串, 响度模式)。"""
+    parts = [_speed_chain(sample_rate, speed, pitch_link, engine, extra_semitones)]
+    mode = "off"
+    if normalize:
+        if measured:
+            parts.append(
+                f"loudnorm=I={lufs_target:.2f}:TP={tp_target:.2f}:LRA=11:linear=true:"
+                f"measured_I={measured['input_i']}:"
+                f"measured_TP={measured['input_tp']}:"
+                f"measured_LRA={measured['input_lra']}:"
+                f"measured_thresh={measured['input_thresh']}:"
+                f"offset={measured['offset']}"
+            )
+            mode = "two_pass"
+        else:
+            parts.append(f"loudnorm=I={lufs_target:.2f}:TP={tp_target:.2f}:LRA=11")
+            mode = "single_pass"
+    # 两遍 loudnorm 的 linear 模式已保证真峰值 ≤ 目标，额外 alimiter 会
+    # 抬高整体响度、破坏精准归一化，故此时跳过；单遍/未归一化时才加。
+    if limit and mode != "two_pass":
+        limiter_level = min(0.99, 10 ** (tp_target / 20))
+        parts.append(f"alimiter=limit={limiter_level:.3f}:attack=5:release=50")
+    return ",".join(parts), mode
+
+
+def _render(input_path: Path, wav_path: Path, mp3_path: Path,
+            sample_rate: int, speed: float, pitch_link: bool,
+            normalize: bool, limit: bool, tp_target: float = -1.5,
+            mp3_bitrate: str = "vbr", two_pass: bool = True,
+            lufs_target: float = -16.0, engine: str = "asetrate",
+            extra_semitones: float = 0.0) -> str:
+    """渲染 WAV + MP3，返回本次使用的响度模式（two_pass/single_pass/off）。"""
+    measured: dict | None = None
+    if normalize and two_pass:
+        measured = _measure_for_loudnorm(
+            input_path, tp_target,
+            _speed_chain(sample_rate, speed, pitch_link, engine, extra_semitones),
+            lufs_target,
+        )
+    af, mode = _filter_chain(
+        sample_rate, speed, pitch_link, normalize, limit, tp_target, measured,
+        lufs_target, engine, extra_semitones,
+    )
+    proc = _run(
+        [
+            "-y", "-i", str(input_path),
+            "-af", af,
+            "-ar", str(sample_rate),
+            "-c:a", "pcm_s16le",
+            str(wav_path),
+        ]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"WAV 渲染失败: {proc.stderr[-1200:]}")
+
+    if mp3_bitrate == "vbr":
+        mp3_opts = ["-q:a", "2"]  # 约 190 kbps 高质量 VBR
+    else:
+        mp3_opts = ["-b:a", f"{mp3_bitrate}k"]  # 128/192/320 CBR
+    proc = _run(
+        ["-y", "-i", str(wav_path), "-c:a", "libmp3lame", *mp3_opts, str(mp3_path)]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"MP3 渲染失败: {proc.stderr[-1200:]}")
+    return mode
+
+
+def _quality_check(original: dict, output: dict, speed: float,
+                   tp_target: float = -1.5) -> tuple[bool, list[str]]:
+    notes: list[str] = []
+    ok = True
+
+    if not output.get("valid"):
+        return False, ["输出文件无法被解码"]
+
+    o_dur, n_dur = original.get("duration"), output.get("duration")
+    if o_dur and n_dur:
+        ratio = o_dur / n_dur
+        notes.append(f"时长比 {ratio:.3f}（目标 {speed:.3f}）")
+        if abs(ratio - speed) > 0.08:
+            ok = False
+            notes.append("时长与设定速度不一致")
+
+    try:
+        tp = float(output.get("loudness", {}).get("true_peak_dbtp", "-99"))
+        notes.append(f"真峰值 {tp:.2f} dBTP")
+        if tp > -0.3:
+            ok = False
+            notes.append("检测到潜在削波")
+        elif tp > tp_target + 1.0:
+            notes.append(f"真峰值高于目标 {tp_target:.2f} dBTP")
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        lufs = float(output.get("loudness", {}).get("integrated_lufs", "-99"))
+        notes.append(f"响度 {lufs:.2f} LUFS")
+    except (TypeError, ValueError):
+        pass
+
+    return ok, notes
+
+
+def _set(job_id: str, **fields) -> None:
+    with LOCK:
+        JOBS.setdefault(job_id, {}).update(fields)
+
+
+def _progress(job_id: str, value: int, message: str) -> None:
+    _set(job_id, progress=value, message=message)
+
+
+def decode_ncm(path: Path) -> tuple[Path, bool]:
+    """若输入是 NCM 则解码为 MP3，返回（实际路径，是否发生解码）。"""
+    if not path.name.lower().endswith(".ncm"):
+        return path, False
+    try:
+        import ncmdump  # 延迟导入，普通音频不依赖它
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("缺少 NCM 解码依赖 ncmdump") from exc
+    decoded = path.with_suffix(".mp3")
+    try:
+        ncmdump.dump(str(path), str(decoded))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"NCM 解码失败：{exc}") from exc
+    return decoded, True
+
+
+def create_job(original_name: str, data: bytes) -> str:
+    job_id = uuid.uuid4().hex[:12]
+    name = safe_filename(original_name)
+    input_path = UPLOADS / f"{job_id}_{name}"
+    input_path.write_bytes(data)
+    input_path, decoded_from_ncm = decode_ncm(input_path)
+
+    job_dir = RESULTS / job_id
+    job_dir.mkdir(exist_ok=True)
+    _set(
+        job_id,
+        id=job_id,
+        status="uploaded",
+        progress=0,
+        message="已上传，等待处理",
+        input_path=str(input_path),
+        input_name=name,
+        decoded_from_ncm=decoded_from_ncm,
+        result_dir=str(job_dir),
+        created_at=time.time(),
+    )
+    _persist()
+    return job_id
+
+
+def create_reference(original_name: str, data: bytes) -> str:
+    """上传参考音频（别人转好的版本），返回引用 id，仅用于参数反推。"""
+    ref_id = uuid.uuid4().hex[:12]
+    name = safe_filename(original_name)
+    path = UPLOADS / f"ref_{ref_id}_{name}"
+    path.write_bytes(data)
+    path, _ = decode_ncm(path)
+    with LOCK:
+        JOBS.setdefault(f"ref:{ref_id}", {}).update(
+            id=f"ref:{ref_id}", reference_path=str(path), reference_name=name
+        )
+    return ref_id
+
+
+def run_match(job_id: str, ref_id: str) -> dict:
+    """用原版任务与参考音频反推倍率，并把结果写入任务。"""
+    with LOCK:
+        job = JOBS.get(job_id)
+        ref = JOBS.get(f"ref:{ref_id}")
+    if not job:
+        raise KeyError("原版任务不存在，请先上传原版音频")
+    if not ref:
+        raise KeyError("参考音频不存在，请重新上传")
+    result = match_reference(Path(job["input_path"]), Path(ref["reference_path"]))
+    _set(job_id, match_result=result)
+    return result
+
+
+def start_job(job_id: str, params: dict) -> None:
+    with LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise KeyError(job_id)
+    thread = threading.Thread(target=_process, args=(job_id, params), daemon=True)
+    thread.start()
+
+
+def start_batch(job_ids: list[str], params: dict) -> str:
+    """串行批量处理多个已上传任务，返回批次 id。
+
+    用单独线程逐个调用 _process，避免多个 FFmpeg 同时跑造成资源竞争；
+    每个任务的状态仍可通过 /api/status 单独查询。
+    """
+    with LOCK:
+        for jid in job_ids:
+            if jid not in JOBS:
+                raise KeyError(jid)
+    batch_id = uuid.uuid4().hex[:12]
+    with LOCK:
+        BATCHES[batch_id] = {
+            "id": batch_id,
+            "job_ids": list(job_ids),
+            "total": len(job_ids),
+            "done": 0,
+            "status": "running",
+            "created_at": time.time(),
+        }
+    thread = threading.Thread(
+        target=_batch_worker, args=(batch_id, list(job_ids), params), daemon=True
+    )
+    thread.start()
+    return batch_id
+
+
+def _batch_worker(batch_id: str, job_ids: list[str], params: dict) -> None:
+    for jid in job_ids:
+        with LOCK:
+            if BATCHES.get(batch_id, {}).get("status") != "running":
+                break
+        try:
+            _process(jid, params)  # 同步执行，串行
+        except Exception:  # noqa: BLE001 — _process 内部已写 failed 状态
+            pass
+        with LOCK:
+            if batch_id in BATCHES:
+                BATCHES[batch_id]["done"] += 1
+    with LOCK:
+        if batch_id in BATCHES:
+            BATCHES[batch_id]["status"] = "done"
+
+
+def batch_status(batch_id: str) -> dict:
+    with LOCK:
+        b = BATCHES.get(batch_id)
+        if not b:
+            raise KeyError(batch_id)
+        snapshot = dict(b)
+    items = []
+    for jid in snapshot["job_ids"]:
+        with LOCK:
+            j = JOBS.get(jid, {})
+        items.append({
+            "id": jid,
+            "status": j.get("status"),
+            "progress": j.get("progress"),
+            "message": j.get("message"),
+            "input_name": j.get("input_name"),
+            "outputs": j.get("outputs"),
+            "export_files": j.get("export_files"),
+            "export_dir": j.get("export_dir"),
+            "error": j.get("error"),
+        })
+    snapshot["items"] = items
+    return snapshot
+
+
+def _process(job_id: str, params: dict) -> None:
+    try:
+        _set(job_id, status="processing", progress=5, message="开始分析音频")
+        with LOCK:
+            job = JOBS[job_id]
+        input_path = Path(job["input_path"])
+        result_dir = Path(job["result_dir"])
+
+        original = analyze(input_path)
+        if not original["valid"]:
+            raise RuntimeError("无法读取音频文件，请确认格式受支持且文件未损坏")
+        _set(job_id, analysis=original)
+        _progress(job_id, 20, "分析完成，开始转换")
+
+        speed = float(params.get("speed", 1.18))
+        speed = min(1.5, max(1.0, speed))
+        pitch_link = bool(params.get("pitch_link", True))
+        normalize = bool(params.get("normalize", True))
+        limit = bool(params.get("limit", True))
+        try:
+            tp_target = float(params.get("tp_target", -1.5))
+        except (TypeError, ValueError):
+            tp_target = -1.5
+        tp_target = min(-0.5, max(-6.0, tp_target))
+        try:
+            lufs_target = float(params.get("lufs_target", -16.0))
+        except (TypeError, ValueError):
+            lufs_target = -16.0
+        lufs_target = min(-9.0, max(-23.0, lufs_target))
+        mp3_bitrate = str(params.get("mp3_bitrate", "vbr"))
+        if mp3_bitrate not in ("vbr", "128", "192", "320"):
+            mp3_bitrate = "vbr"
+        two_pass = bool(params.get("two_pass", True))
+        engine = str(params.get("engine", "asetrate"))
+        if engine not in ("asetrate", "rubberband"):
+            engine = "asetrate"
+        try:
+            extra_semitones = float(params.get("extra_semitones", 0.0))
+        except (TypeError, ValueError):
+            extra_semitones = 0.0
+        extra_semitones = min(12.0, max(-12.0, extra_semitones))
+        sample_rate = int(original.get("sample_rate") or 44100)
+
+        wav_path = result_dir / "nightcore_version.wav"
+        mp3_path = result_dir / "nightcore_version.mp3"
+        report_path = result_dir / "nightcore_report.txt"
+        refresh_export_dir()
+
+        passed = False
+        notes: list[str] = []
+        last_output: dict = {}
+        used_speed = speed
+        loudness_mode = "off"
+        for attempt in range(3):
+            current_speed = round(speed - attempt * 0.03, 4)
+            used_speed = current_speed
+            _progress(job_id, 30 + attempt * 15,
+                      f"转换中（第 {attempt + 1} 次，速度 {current_speed:.2f}x）")
+            loudness_mode = _render(
+                input_path, wav_path, mp3_path, sample_rate,
+                current_speed, pitch_link, normalize, limit, tp_target,
+                mp3_bitrate, two_pass, lufs_target, engine, extra_semitones,
+            )
+            _progress(job_id, 65 + attempt * 10, "质检中")
+            output = analyze(wav_path, with_bpm=False)
+            last_output = output
+            passed, notes = _quality_check(original, output, current_speed, tp_target)
+            if passed:
+                break
+
+        speed = used_speed
+        import math
+        linked_semitones = 12 * math.log2(speed) if pitch_link else 0.0
+        semitone_value = linked_semitones + extra_semitones
+        output_duration = (last_output or {}).get("duration") if wav_path.exists() else None
+        mp3_kbps = None
+        if output_duration and mp3_path.exists():
+            mp3_kbps = mp3_path.stat().st_size * 8 / output_duration / 1000
+        export_files = export_names(job["input_name"], speed, semitone_value)
+
+        lines = [
+            "Nightcore 转换完成" if passed else "Nightcore 转换完成（质检有警告）",
+            "",
+            f"原文件名: {job['input_name']}",
+            f"原始时长: {original.get('duration')} 秒",
+            f"输出时长: {output_duration} 秒",
+            f"MP3 码率: {mp3_kbps:.1f} kbps（{('VBR 高质量' if mp3_bitrate == 'vbr' else mp3_bitrate + ' kbps CBR')}）" if mp3_kbps else "MP3 码率: —",
+            f"速度倍率: {speed:.3f}x（{speed_standard_name(speed)}）",
+            f"变速引擎: {'Rubber Band（高质量）' if engine == 'rubberband' else 'FFmpeg asetrate（原引擎）'}",
+            f"音高变化: {'+' if semitone_value >= 0 else ''}{semitone_value:.2f} 半音"
+            f"（速度联动 {linked_semitones:+.2f} + 微调 {extra_semitones:+.2f}）",
+            f"响度处理: {'标准化' if normalize else '未启用'}"
+            + (f"（{('两遍精准' if loudness_mode == 'two_pass' else '单遍' if loudness_mode == 'single_pass' else '降级')}）"
+               if normalize else ""),
+            f"响度目标: {lufs_target:.1f} LUFS（{loudness_standard_name(lufs_target)}）" if normalize else "响度目标: 未启用",
+            f"防爆音: {'开启' if limit else '关闭'}",
+            f"真峰值目标: {tp_target:.2f} dBTP",
+            f"输入来源: {'NCM 解码' if job.get('decoded_from_ncm') else '原始音频'}",
+            "",
+            "原始音频分析:",
+            f"  编码: {original.get('codec')}",
+            f"  采样率: {original.get('sample_rate')} Hz",
+            f"  声道: {original.get('channels')}",
+            f"  响度: {original.get('loudness', {}).get('integrated_lufs')} LUFS",
+            f"  真峰值: {original.get('loudness', {}).get('true_peak_dbtp')} dBTP",
+            f"  是否削波: {'是' if original.get('clipping') else '否'}",
+            f"  BPM: {original.get('tempo_estimate') if original.get('tempo_estimate') else '未检测'}",
+            "",
+            "质检结果:",
+            *[f"  - {n}" for n in notes],
+            f"  结论: {'PASS' if passed else 'REWORK（已重试 2 次）'}",
+            "",
+            "临时输出文件:",
+            f"  {wav_path.name}",
+            f"  {mp3_path.name}",
+            f"  {report_path.name}",
+            "",
+            "固定格式导出（桌面 20261128 文件夹）:",
+            f"  文件夹: {EXPORT_DIR}",
+            f"  MP3: {export_files['mp3']}",
+            f"  WAV: {export_files['wav']}",
+            f"  报告: {export_files['report']}",
+        ]
+        report_path.write_text("\n".join(lines), encoding="utf-8")
+        copied = copy_exports(
+            {"wav": wav_path, "mp3": mp3_path, "report": report_path},
+            export_files,
+        )
+
+        _set(
+            job_id,
+            status="done" if passed else "warning",
+            progress=100,
+            message="处理完成" if passed else "处理完成但质检有警告",
+            speed=speed,
+            engine=engine,
+            extra_semitones=round(extra_semitones, 2),
+            linked_semitones=round(linked_semitones, 2),
+            semitones=round(semitone_value, 2),
+            tp_target=tp_target,
+            lufs_target=lufs_target,
+            loudness_standard=loudness_standard_name(lufs_target) if normalize else "未启用",
+            speed_standard=speed_standard_name(speed),
+            loudness_mode=loudness_mode,
+            mp3_bitrate=mp3_bitrate,
+            mp3_kbps=round(mp3_kbps, 1) if mp3_kbps else None,
+            output_duration=output_duration,
+            outputs={
+                "wav": wav_path.name,
+                "mp3": mp3_path.name,
+                "report": report_path.name,
+            },
+            export_dir=str(EXPORT_DIR),
+            export_files=copied,
+            report="\n".join(lines),
+            qc_notes=notes,
+            qc_pass=passed,
+        )
+        _persist()
+    except Exception as exc:  # noqa: BLE001
+        _set(job_id, status="failed", progress=100, message="处理失败", error=str(exc))
+        _persist()
