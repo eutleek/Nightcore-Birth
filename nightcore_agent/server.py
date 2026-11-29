@@ -653,7 +653,7 @@ function planText(a){
   const kbps = a.source_kbps ? Math.round(Number(a.source_kbps)) : null;
   if(lossless && (bw === null || bw >= 17.5)) return '无损源 → FLAC + WAV，不损失细节';
   const after = bw ? Math.min(22.05, bw * speed) : null;
-  const need = after ? Math.min(320, Math.max(96, Math.ceil(after * 8 / 32) * 32)) : (kbps || 128);
+  const need = Math.max(256, after ? Math.min(320, Math.ceil(after * 8 / 32) * 32) : 256);
   return (bw ? '真实内容只到 ' + bw.toFixed(1) + ' kHz' : '高频上限未测')
     + (lossless ? '（无损容器里有损内容）' : (kbps ? ' · ' + kbps + ' kbps 有损' : ''))
     + (after ? ' · ' + speed.toFixed(2) + 'x 后约 ' + after.toFixed(1) + ' kHz' : '')
@@ -688,6 +688,7 @@ function showResult(j){
     ['成品大小', j.export_plan?.actual_mp3_mb ? (j.export_plan.actual_mp3_mb + ' MB')
       : (j.export_plan?.actual_flac_mb ? (j.export_plan.actual_flac_mb + ' MB') : '—')],
     ['格式依据', j.export_plan?.reason || '—'],
+    ['二次编码误差', j.export_plan?.null_db != null ? (j.export_plan.null_db + ' dB（越负越透明）') : '—'],
     ['响度模式', j.loudness_mode==='two_pass'?'两遍精准':(j.loudness_mode==='single_pass'?'单遍':(j.loudness_mode==='off'?'关闭':'—'))],
     ['BPM', j.analysis?.tempo_estimate?fmt(j.analysis.tempo_estimate,1)+' BPM':'未检测'],
     ['响度目标', j.lufs_target!=null?fmt(j.lufs_target,1)+' LUFS':'—'],
