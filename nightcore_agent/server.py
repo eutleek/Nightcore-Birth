@@ -63,6 +63,9 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云，自动解码），原文件不会被修改</div>
     </div>
     <div id="fileInfo" class="file-chip hide"></div>
+    <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
+    <div class="progress"><div class="bar" id="topBar"></div></div>
+    <div class="msg" id="topMsg">请先上传音频文件，选好后这里也能直接开始</div>
   </div>
 
   <div class="card">
@@ -225,8 +228,11 @@ const currentParams = () => ({
   mp3_bitrate: $('bitrate').value
 });
 
-function setMsg(t){ $('msg').textContent = t; }
-function resetResult(){ $('resultCard').classList.add('hide'); $('analysisCard').classList.add('hide'); $('bar').style.width='0%'; }
+const startBtns = ['start', 'startTop'].map(id => $(id));
+function setStartEnabled(on){ startBtns.forEach(b => b.disabled = !on); }
+
+function setMsg(t){ $('msg').textContent = t; $('topMsg').textContent = t; }
+function resetResult(){ $('resultCard').classList.add('hide'); $('analysisCard').classList.add('hide'); $('bar').style.width='0%'; $('topBar').style.width='0%'; }
 
 function updatePitchDisplay(){
   const s = parseFloat($('speed').value);
@@ -280,7 +286,7 @@ async function upload(file){
     jobId = j.job_id;
     $('fileInfo').textContent = '已选择：' + file.name + '（' + (file.size/1048576).toFixed(2) + ' MB）';
     $('fileInfo').classList.remove('hide');
-    $('start').disabled = false;
+    setStartEnabled(true);
     $('matchBtn').disabled = !refId;
     setMsg('就绪，点击“开始转换”');
   }catch(e){ setMsg('上传失败：' + e.message); }
@@ -326,9 +332,9 @@ $('matchBtn').addEventListener('click', async () => {
   $('matchBtn').disabled = false;
 });
 
-$('start').addEventListener('click', async () => {
+async function startJob(){
   if(!jobId) return;
-  $('start').disabled = true;
+  setStartEnabled(false);
   setMsg('正在提交任务…');
   const body = Object.assign({job_id: jobId}, currentParams());
   try{
@@ -336,8 +342,9 @@ $('start').addEventListener('click', async () => {
     const j = await r.json();
     if(!j.ok) throw new Error(j.error || '提交失败');
     poll();
-  }catch(e){ setMsg('提交失败：' + e.message); $('start').disabled = false; }
-});
+  }catch(e){ setMsg('提交失败：' + e.message); setStartEnabled(true); }
+}
+startBtns.forEach(b => b.addEventListener('click', startJob));
 
 function fmt(v,d=2){ return (v===null||v===undefined||v==='') ? '—' : (typeof v==='number' ? v.toFixed(d) : v); }
 function showAnalysis(a){
@@ -395,16 +402,17 @@ async function poll(){
   try{
     const r = await fetch('/api/status?job='+encodeURIComponent(jobId));
     const j = await r.json();
-    if(j.error){ setMsg(j.error); $('start').disabled=false; return; }
+    if(j.error){ setMsg(j.error); setStartEnabled(true); return; }
     $('bar').style.width = (j.progress||0)+'%';
+    $('topBar').style.width = (j.progress||0)+'%';
     setMsg((j.message||'处理中') + ' · ' + (j.progress||0) + '%');
     if(j.analysis) showAnalysis(j.analysis);
     if(['done','warning','failed'].includes(j.status)){
-      showResult(j); $('start').disabled=false; clearInterval(timer); timer=null;
+      showResult(j); setStartEnabled(true); clearInterval(timer); timer=null;
     }else{
       clearInterval(timer); timer=setTimeout(poll,500);
     }
-  }catch(e){ setMsg('查询状态失败：'+e.message); $('start').disabled=false; }
+  }catch(e){ setMsg('查询状态失败：'+e.message); setStartEnabled(true); }
 }
 
 // ===== A-B 同步试听（自定义控制，避免两条 audio 互相触发）=====
