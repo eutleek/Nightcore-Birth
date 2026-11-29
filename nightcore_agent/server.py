@@ -79,6 +79,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
                style="font-size:13px;padding:8px;border:1px solid var(--line);border-radius:9px">
       </label>
       <button class="ghost" id="pickDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">更改文件夹</button>
+      <button class="ghost" id="openDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">打开文件夹</button>
     </div>
     <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；可直接输入完整路径，或只写桌面/下载里已有的文件夹名（如 20261129）后回车</div>
 
@@ -397,6 +398,17 @@ $('exportDirInput').addEventListener('keydown', e => {
   saveExportDir($('exportDirInput').value.trim())
     .catch(err => { $('exportDirMsg').textContent = '设置失败：' + err.message; });
 });
+$('openDirBtn').onclick = async () => {
+  const btn = $('openDirBtn');
+  btn.disabled = true;
+  try{
+    const j = await (await fetch('/api/openfolder',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:$('exportDirInput').value.trim()})})).json();
+    if(!j.ok) throw new Error(j.error || '打不开文件夹');
+    $('exportDirMsg').textContent = '已在资源管理器打开：' + j.path;
+  }catch(e){ $('exportDirMsg').textContent = '打开失败：' + e.message; }
+  finally{ setTimeout(() => { btn.disabled = false; }, 800); }
+};
 loadExportDir();
 
 async function upload(file){
@@ -1025,6 +1037,19 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 self._json({"ok": True, **core.set_export_dir(body.get("path", ""))})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/openfolder":
+            try:
+                raw = self.rfile.read(length).decode("utf-8").strip()
+                body = json.loads(raw) if raw else {}
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                body = {}
+            try:
+                self._json({"ok": True, **core.open_export_folder(body.get("path") or None)})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:  # noqa: BLE001

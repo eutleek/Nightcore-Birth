@@ -155,6 +155,18 @@ def pick_export_dir(initial: str | None = None) -> str:
     return ""
 
 
+def open_export_folder(value: str | None = None) -> dict:
+    """在资源管理器里打开输出文件夹。value 为空时打开当前输出文件夹。"""
+    path = _resolve_export_path(value) if value else EXPORT_DIR
+    if not path.is_dir():
+        raise ValueError(f"文件夹不存在：{path}")
+    if hasattr(os, "startfile"):
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+    return {"path": str(path)}
+
+
 def _shortcut_dirs() -> list[dict]:
     """文件选择器上的常用位置。"""
     home = Path(os.environ.get("USERPROFILE", str(Path.home())))
