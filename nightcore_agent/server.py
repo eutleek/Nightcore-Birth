@@ -81,7 +81,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card">
-    <h2><span>3</span>转换参数</h2>
+    <h2><span>3</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
     <div class="row">
       <label class="field">速度预设
         <select id="preset">
@@ -269,6 +269,27 @@ $('speed').addEventListener('change', () => {
   $('preset').value = hit || 'custom';
   updatePitchDisplay();
 });
+
+// ===== 恢复默认设置（与页面初始值保持一致）=====
+$('resetParams').onclick = () => {
+  $('preset').value = 'soft';
+  $('speed').value = '1.15';
+  $('engine').value = 'rubberband';
+  $('extraPitch').value = '0';
+  $('tp').value = '-1.5';
+  $('lufs').value = '-16';
+  $('bitrate').value = 'vbr';
+  $('pitchLink').checked = true;
+  $('normalize').checked = true;
+  $('twoPass').checked = true;
+  $('limit').checked = true;
+  syncNormControls();
+  updatePitchDisplay();
+  $('tpVal').textContent = '-1.5 dBTP';
+  const btn = $('resetParams');
+  btn.textContent = '已恢复';
+  setTimeout(() => { btn.textContent = '恢复默认设置'; }, 1500);
+};
 
 const drop = $('drop');
 drop.addEventListener('click', () => $('file').click());
