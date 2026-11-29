@@ -71,21 +71,31 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
 .tab{border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:14px;font-weight:600;padding:9px 20px;border-radius:9px;cursor:pointer;transition:background .15s,color .15s}
 .tab:hover{color:var(--ink)}
 .tab.active{background:#fff;color:var(--ink);box-shadow:0 2px 10px rgba(24,32,64,.08)}
-.wrap[data-pane="main"] #paramsCard{display:none}
-.wrap[data-pane="params"] > .card:not(#paramsCard){display:none}
+.tab.cond{display:none}
+.wrap .card{display:none}
+.wrap .card.on{display:block}
+.wrap .card.on.hide{display:none}
 </style>
 </head>
 <body>
-<div class="wrap" data-pane="main">
+<div class="wrap">
   <h1>Nightcore 转换工具</h1>
   <p class="sub">上传音频 → 自动分析 → 变速变调 → 温和响度处理 → 质检 → 导出 FLAC / WAV</p>
 
   <div class="tabs" id="tabBar">
-    <button class="tab active" data-pane="main" type="button">转换</button>
+    <button class="tab active" data-pane="upload" type="button">转换</button>
+    <button class="tab" data-pane="ref" type="button">参考匹配</button>
     <button class="tab" data-pane="params" type="button">转换参数</button>
+    <button class="tab cond" data-pane="analysis" type="button">分析</button>
+    <button class="tab cond" data-pane="result" type="button">结果</button>
+    <button class="tab cond" data-pane="ab" type="button">A-B 试听</button>
+    <button class="tab cond" data-pane="spec" type="button">频谱</button>
+    <button class="tab cond" data-pane="report" type="button">报告</button>
+    <button class="tab" data-pane="batch" type="button">批量</button>
+    <button class="tab" data-pane="cleanup" type="button">任务</button>
   </div>
 
-  <div class="card">
+  <div class="card on" data-pane="upload">
     <h2><span>1</span>上传音频</h2>
     <div class="drop" id="drop">
       <input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
@@ -129,7 +139,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" data-pane="ref">
     <h2><span>2</span>参考音频匹配（可选）</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">上传别人转好的 Nightcore，自动反推它用了多少倍速 / 半音，一键复刻。需先上传原版。</p>
     <div class="row">
@@ -141,7 +151,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div id="matchBox" class="stat hide" style="margin-top:12px"></div>
   </div>
 
-  <div class="card" id="paramsCard">
+  <div class="card" id="paramsCard" data-pane="params">
     <h2><span>3</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
     <div class="row">
       <label class="field">速度预设
@@ -205,12 +215,12 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div class="msg" id="msg">请先上传音频文件</div>
   </div>
 
-  <div class="card hide" id="analysisCard">
+  <div class="card hide" id="analysisCard" data-pane="analysis">
     <h2><span>4</span>原始音频分析</h2>
     <div class="grid" id="analysisGrid"></div>
   </div>
 
-  <div class="card hide" id="resultCard">
+  <div class="card hide" id="resultCard" data-pane="result">
     <h2><span>5</span>转换结果 <span id="qcBadge"></span></h2>
     <div class="grid" id="resultStats"></div>
     <div style="margin-top:16px">
@@ -218,8 +228,10 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">FLAC（无损压缩）</div><audio id="flacPlayer" controls></audio>
     </div>
     <div id="downloads" style="margin-top:14px"></div>
+  </div>
 
-    <h2 style="margin-top:22px"><span>A</span>A-B 同步试听对比</h2>
+  <div class="card hide" id="abCard" data-pane="ab">
+    <h2 style="margin-top:0"><span>A</span>A-B 同步试听对比</h2>
     <p class="sub" style="font-size:12px;margin:0 0 10px">共用一个时间轴（以原版秒数为准），成品按速度倍率自动对齐。播放中只有漂移超过 0.15 秒才悄悄校正一次，不会反复跳转打断播放。</p>
     <div class="row" style="margin-bottom:10px">
       <button id="abPlay">▶ 同步播放</button>
@@ -234,17 +246,21 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     </div>
     <audio id="origPlayer" preload="auto" class="ab-hidden"></audio>
     <audio id="compPlayer" preload="auto" class="ab-hidden"></audio>
+  </div>
 
-    <h2 style="margin-top:22px"><span>S</span>频谱对比</h2>
+  <div class="card hide" id="specCard" data-pane="spec">
+    <h2 style="margin-top:0"><span>S</span>频谱对比</h2>
     <p class="sub" style="font-size:12px;margin:0 0 10px">横轴频率（对数，20Hz–11kHz），纵轴相对能量 dB。虚线为原版，实线为成品。</p>
     <div id="spectrumBox" style="min-height:40px;color:var(--muted);font-size:13px">点下方按钮生成频谱图</div>
     <button class="ghost" id="specBtn" style="margin-top:8px">生成频谱对比图</button>
+  </div>
 
-    <h2 style="margin-top:22px"><span>6</span>处理报告</h2>
+  <div class="card hide" id="reportCard" data-pane="report">
+    <h2 style="margin-top:0"><span>6</span>处理报告</h2>
     <pre id="report"></pre>
   </div>
 
-  <div class="card">
+  <div class="card" data-pane="batch">
     <h2><span>B</span>批量处理</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">一次选择多首，用上面同一组参数串行转换（避免资源争抢）。</p>
     <div class="drop" id="batchDrop">
@@ -258,7 +274,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div id="batchList" style="margin-top:12px"></div>
   </div>
 
-  <div class="card">
+  <div class="card" data-pane="cleanup">
     <h2><span>7</span>任务与清理</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">任务索引存在 state.json，重启服务后历史成品仍可下载；上传的原文件和中间产物按保留天数清理。</p>
     <div class="row">
@@ -293,7 +309,7 @@ const startBtns = ['start', 'startTop'].map(id => $(id));
 function setStartEnabled(on){ startBtns.forEach(b => b.disabled = !on); }
 
 function setMsg(t){ $('msg').textContent = t; $('topMsg').textContent = t; }
-function resetResult(){ $('resultCard').classList.add('hide'); $('analysisCard').classList.add('hide'); $('bar').style.width='0%'; $('topBar').style.width='0%'; $('openFileBtn').classList.add('hide'); }
+function resetResult(){ ['resultCard','analysisCard','abCard','specCard','reportCard'].forEach(id => $(id).classList.add('hide')); $('bar').style.width='0%'; $('topBar').style.width='0%'; $('openFileBtn').classList.add('hide'); syncTabs(); }
 
 function updatePitchDisplay(){
   const s = parseFloat($('speed').value);
@@ -443,15 +459,25 @@ $('openFileBtn').onclick = async () => {
   }catch(e){ setMsg('打开失败：' + e.message); }
   finally{ setTimeout(() => { btn.disabled = false; }, 800); }
 };
-// ===== 标签页：转换 / 转换参数 =====
-$('tabBar').querySelectorAll('.tab').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelector('.wrap').dataset.pane = btn.dataset.pane;
-    $('tabBar').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
-    history.replaceState(null, '', btn.dataset.pane === 'params' ? '#params' : '#');
-  };
-});
-if(location.hash === '#params') $('tabBar').querySelector('[data-pane="params"]').click();
+// ===== 标签页：每张卡片一个页签 =====
+const cardOf = pane => document.querySelector('.wrap .card[data-pane="' + pane + '"]');
+function setPane(pane){
+  if(!cardOf(pane)) pane = 'upload';
+  document.querySelectorAll('.wrap .card').forEach(c => c.classList.toggle('on', c.dataset.pane === pane));
+  $('tabBar').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.pane === pane));
+  history.replaceState(null, '', pane === 'upload' ? '#' : '#' + pane);
+}
+function syncTabs(){
+  $('tabBar').querySelectorAll('.tab.cond').forEach(b => {
+    const card = cardOf(b.dataset.pane);
+    b.style.display = (card && !card.classList.contains('hide')) ? 'inline-block' : 'none';
+  });
+  const active = $('tabBar').querySelector('.tab.active');
+  if(!active || active.style.display === 'none') setPane('upload');
+}
+$('tabBar').querySelectorAll('.tab').forEach(btn => { btn.onclick = () => setPane(btn.dataset.pane); });
+setPane((location.hash || '').replace('#','') || 'upload');
+syncTabs();
 
 loadExportDir();
 
@@ -534,9 +560,10 @@ function showAnalysis(a){
     ['削波', a.clipping?'检测到':'未检测到'],['节奏估计', a.tempo_estimate?fmt(a.tempo_estimate,1)+' BPM':'未检测']
   ].map(([k,v])=>`<div class="stat"><span style="color:var(--muted)">${k}</span><b>${v}</b></div>`).join('');
   $('analysisCard').classList.remove('hide');
+  syncTabs();
 }
 function showResult(j){
-  $('resultCard').classList.remove('hide');
+  ['resultCard','abCard','specCard','reportCard'].forEach(id => $(id).classList.remove('hide'));
   const badge = j.status==='done' ? '<span class="badge ok">PASS</span>' : (j.status==='warning' ? '<span class="badge warn">有警告</span>' : '<span class="badge err">失败</span>');
   $('qcBadge').innerHTML = badge;
   $('resultStats').innerHTML = [
@@ -576,6 +603,7 @@ function showResult(j){
       setMsg(a.ok ? ('已在 Audacity 中打开成品：' + a.path) : ('打开失败：' + a.error));
     }catch(e){ setMsg('打开失败：'+e.message); }
   };
+  syncTabs();
 }
 async function poll(){
   if(!jobId) return;
@@ -590,6 +618,7 @@ async function poll(){
     if(['done','warning','failed'].includes(j.status)){
       $('openFileBtn').classList.toggle('hide', j.status === 'failed' || !jobId);
       showResult(j); setStartEnabled(true); clearInterval(timer); timer=null;
+      setPane('result');
     }else{
       clearInterval(timer); timer=setTimeout(poll,500);
     }
