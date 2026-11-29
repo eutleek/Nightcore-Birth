@@ -351,11 +351,17 @@ def _is_lossless(codec: str | None) -> bool:
     return c.startswith("pcm_") or c in LOSSLESS_CODECS
 
 
-def detect_bandwidth_khz(path: Path, max_seconds: float = 90.0) -> float | None:
-    """估计源音频的真实高频上限（kHz）。
+def detect_high_freq(path: Path, max_seconds: float = 90.0) -> dict:
+    """测量源音频的高频上限与断崖，用于识别“假无损”。
 
-    低码率有损源在编码时就把高频切掉了，升调之后也只是把这段
-    “没有内容”的区间放大，导出 FLAC 不会多出任何细节。
+    两个量一起看，缺一个都会误判：
+
+    - bandwidth_khz：取最响的 25% 帧的平均功率谱，找最后一段高于峰值
+      65 dB 的频率。阈值必须足够低，否则母带偏暗的真无损会被误判
+      （实测一首抒情歌用峰值 -50 dB 判会得出 15.8 kHz，实际内容到 20 kHz）。
+    - cliff_khz / cliff_db：在 5–20 kHz 上按 200 Hz 切片，找 400 Hz 内
+      最大的陡降。有损编码在码率上限处切得很硬，实测 mp3 96k/128k/192k
+      分别有 47/47/43 dB 的断崖，而真无损与 320k 只有 4–7 dB。
     """
     import numpy as np
 
@@ -363,26 +369,35 @@ def detect_bandwidth_khz(path: Path, max_seconds: float = 90.0) -> float | None:
     x = _pcm(path, None, max_seconds, sr)
     n_fft = 4096
     if x.size < n_fft * 8:
-        return None
+        return {"bandwidth_khz": None, "cliff_khz": None, "cliff_db": None}
     hop = n_fft // 2
-    span = x.size - n_fft
-    frames: list = []
-    for k in range(24):
-        i = int(span * k / 24) if span > 0 else 0
-        w = x[i:i + n_fft] * np.hanning(n_fft)
-        frames.append(np.abs(np.fft.rfft(w)))
-    spec = np.mean(frames, axis=0)
+    nf = (x.size - n_fft) // hop
+    idx = np.arange(n_fft)[None, :] + hop * np.arange(nf)[:, None]
+    mag = np.abs(np.fft.rfft(x[idx] * np.hanning(n_fft), axis=1)) ** 2
     freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
-    db = 20 * np.log10(spec + 1e-9)
-    # 5 点平滑，压掉单点噪声
-    kernel = np.ones(5) / 5
-    smooth = np.convolve(db, kernel, mode="same")
-    thr = float(smooth.max()) - 50.0
-    idx = np.where(smooth > thr)[0]
-    if idx.size == 0:
-        return None
-    hi = float(freqs[int(idx[-1])])
-    return round(min(22.05, hi / 1000.0), 1)
+
+    energy = mag.sum(axis=1)
+    loud = energy > np.percentile(energy, 75)
+    spec = mag[loud].mean(axis=0)
+    db = 10 * np.log10(spec / spec.max() + 1e-20)
+
+    above = np.where((freqs > 3000) & (db > -65.0))[0]
+    bw = round(min(22.05, float(freqs[above[-1]]) / 1000.0), 1) if above.size else None
+
+    bins = np.arange(5000, 20000, 200)
+    vals = np.array([db[(freqs >= b) & (freqs < b + 200)].mean() if ((freqs >= b) & (freqs < b + 200)).any() else -120.0 for b in bins])
+    drops = [(bins[i], vals[i] - vals[i + 2]) for i in range(len(bins) - 2)]
+    edge, drop = max(drops, key=lambda t: t[1])
+    return {
+        "bandwidth_khz": bw,
+        "cliff_khz": round(float(edge) / 1000.0, 1) if drop >= 18.0 else None,
+        "cliff_db": round(float(drop), 1),
+    }
+
+
+def detect_bandwidth_khz(path: Path, max_seconds: float = 90.0) -> float | None:
+    """兼容旧调用：只返回高频上限。"""
+    return detect_high_freq(path, max_seconds).get("bandwidth_khz")
 
 
 def pick_mp3_bitrate(src_kbps: float) -> int:
@@ -403,9 +418,12 @@ def plan_export(original: dict, speed: float, want: str = "auto") -> dict:
     duration = original.get("duration") or 0
     src_kbps = float(original.get("source_kbps") or 0)
     bw = original.get("bandwidth_khz")
+    cliff_khz = original.get("cliff_khz")
     lossless = _is_lossless(codec)
-    # 无损编码但真实内容只到很低频率，多半是低码率源转存的，FLAC 收益为零
-    bandlimited = bw is not None and bw < 17.5
+    # 两种“假无损”：内容到不了 17.5 kHz，或者频谱高处有 18 dB 以上的陡崖
+    # （后者是低码率源转存 FLAC 的铁证，例如 192k 在 18.4 kHz 处断 43 dB）
+    cliffed = cliff_khz is not None
+    bandlimited = (bw is not None and bw < 17.5) or cliffed
 
     if want == "flac":
         fmt = "flac"
@@ -443,9 +461,20 @@ def plan_export(original: dict, speed: float, want: str = "auto") -> dict:
                 f"FLAC 不会补回缺失的细节，只是体积涨到约 {flac_mb:.0f} MB。"
             )
     elif lossless and bandlimited:
+        cliff_db = original.get("cliff_db")
+        if cliffed:
+            head = (
+                f"源文件是 {codec} 容器，但频谱在 {cliff_khz:.1f} kHz 处陡降 {cliff_db:.0f} dB，"
+                f"这是低码率有损源转存成无损的典型痕迹（真无损只会有 4–7 dB 的自然滚降）。"
+            )
+        else:
+            head = (
+                f"源编码是 {codec}，但真实高频只到 {bw:.1f} kHz，内容本身就没有更高频，"
+                f"多半是低码率源转存的。"
+            )
         reason = (
-            f"源编码是 {codec}，但真实高频只到 {bw:.1f} kHz，很可能是低码率有损源转存的。"
-            f"FLAC 会把这点内容摊成约 {flac_mb:.0f} MB；导出 {bitrate} kbps MP3 约 {mp3_mb:.1f} MB，"
+            head
+            + f"FLAC 会把这点内容摊成约 {flac_mb:.0f} MB；导出 {bitrate} kbps MP3 约 {mp3_mb:.1f} MB，"
             f"码率下限按二次编码误差设定（同一段密集素材实测：192 kbps -26 dB、256 kbps -31 dB、320 kbps -36 dB）。"
         )
     else:
@@ -606,10 +635,15 @@ def analyze(path: Path, with_bpm: bool = True) -> dict:
             bpm = None
 
     bandwidth = None
+    cliff_khz = None
+    cliff_db = None
     src_kbps = None
     if with_bpm and proc.returncode == 0:
         try:
-            bandwidth = detect_bandwidth_khz(path)
+            hf = detect_high_freq(path)
+            bandwidth = hf.get("bandwidth_khz")
+            cliff_khz = hf.get("cliff_khz")
+            cliff_db = hf.get("cliff_db")
         except Exception:  # noqa: BLE001
             bandwidth = None
         try:
@@ -629,6 +663,8 @@ def analyze(path: Path, with_bpm: bool = True) -> dict:
         "clipping": clipping,
         "tempo_estimate": bpm,
         "bandwidth_khz": bandwidth,
+        "cliff_khz": cliff_khz,
+        "cliff_db": cliff_db,
         "source_kbps": src_kbps,
         "lossless": _is_lossless(codec),
     }
@@ -1283,6 +1319,10 @@ def _process(job_id: str, params: dict) -> None:
             f"  BPM: {original.get('tempo_estimate') if original.get('tempo_estimate') else '未检测'}",
             f"  源码率: {original.get('source_kbps') or '—'} kbps",
             f"  真实高频上限: {original.get('bandwidth_khz') or '未测'} kHz",
+            (f"  高频断崖: {original.get('cliff_khz')} kHz 处陡降 {original.get('cliff_db')} dB（疑似有损转存）"
+             if original.get("cliff_khz") else
+             (f"  高频断崖: 无（最大陡降 {original.get('cliff_db')} dB，属自然滚降）"
+              if original.get("cliff_db") is not None else "  高频断崖: 未测")),
             "",
             "导出格式决策:",
             f"  {plan['reason']}",

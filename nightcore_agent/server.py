@@ -648,12 +648,16 @@ function planText(a){
   const speed = parseFloat($('speed').value) || 1.15;
   const codec = String(a.codec||'').toLowerCase();
   const bw = a.bandwidth_khz ? Number(a.bandwidth_khz) : null;
+  const cliff = a.cliff_khz ? Number(a.cliff_khz) : null;
   const lossless = !!a.lossless || codec.startsWith('pcm_') || codec === 'flac' || codec === 'alac';
   const kbps = a.source_kbps ? Math.round(Number(a.source_kbps)) : null;
-  if(lossless && (bw === null || bw >= 17.5)) return '无损源 → 仅 FLAC，不损失细节';
+  if(lossless && !cliff && (bw === null || bw >= 17.5)) return '无损源 → 仅 FLAC，不损失细节';
   const after = bw ? Math.min(22.05, bw * speed) : null;
   const need = Math.max(256, after ? Math.min(320, Math.ceil(after * 8 / 32) * 32) : 256);
-  return (bw ? '真实内容只到 ' + bw.toFixed(1) + ' kHz' : '高频上限未测')
+  const why = cliff
+    ? (cliff.toFixed(1) + ' kHz 处陡降 ' + fmt(a.cliff_db,0) + ' dB，有损转存痕迹')
+    : (bw ? '真实内容只到 ' + bw.toFixed(1) + ' kHz' : '高频上限未测');
+  return why
     + (lossless ? '（无损容器里有损内容）' : (kbps ? ' · ' + kbps + ' kbps 有损' : ''))
     + (after ? ' · ' + speed.toFixed(2) + 'x 后约 ' + after.toFixed(1) + ' kHz' : '')
     + ' → 建议 MP3 ' + need + ' kbps，FLAC 无增益';
@@ -668,7 +672,9 @@ function showAnalysis(a){
     ['采样率', (a.sample_rate||'—')+' Hz'],['声道', a.channels||'—'],
     ['响度', fmt(a.loudness?.integrated_lufs)+' LUFS'],['真峰值', fmt(a.loudness?.true_peak_dbtp)+' dBTP'],
     ['削波', a.clipping?'检测到':'未检测到'],['节奏估计', a.tempo_estimate?fmt(a.tempo_estimate,1)+' BPM':'未检测'],
-    ['源码率', a.source_kbps?Math.round(a.source_kbps)+' kbps':'—'],['真实高频上限', bwTxt]
+    ['源码率', a.source_kbps?Math.round(a.source_kbps)+' kbps':'—'],['真实高频上限', bwTxt],
+    ['高频断崖', a.cliff_khz ? (fmt(a.cliff_khz,1)+' kHz 陡降 '+fmt(a.cliff_db,0)+' dB')
+      : (a.cliff_db!=null ? ('无 · 最大 '+fmt(a.cliff_db,0)+' dB') : '未测')]
   ].map(([k,v])=>`<div class="stat"><span style="color:var(--muted)">${k}</span><b>${v}</b></div>`).join('');
   refreshPlan();
   $('analysisCard').classList.remove('hide');
