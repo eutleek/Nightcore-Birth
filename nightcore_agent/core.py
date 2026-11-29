@@ -21,9 +21,21 @@ RESULTS = BASE / "results"
 UPLOADS.mkdir(exist_ok=True)
 RESULTS.mkdir(exist_ok=True)
 
-# 成品统一导出到桌面「当天日期」文件夹，文件名格式：日期_原名_速度_半音
-EXPORT_ROOT = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
-EXPORT_DIR = EXPORT_ROOT / time.strftime("%Y%m%d")
+# 成品导出到用户设置的文件夹，默认下载文件夹；文件名格式：日期_原名_速度_半音
+DEFAULT_EXPORT_DIR = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Downloads"
+SETTINGS_FILE = BASE / "settings.json"
+
+
+def _load_settings() -> dict:
+    try:
+        raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+_SETTINGS = _load_settings()
+EXPORT_DIR = Path(_SETTINGS.get("export_dir") or DEFAULT_EXPORT_DIR)
 _STATE_FILE = BASE / "state.json"
 # state.json 只存可 JSON 序列化的公开字段，不存线程/文件句柄类对象
 _PERSIST_KEYS = (
@@ -42,13 +54,81 @@ LOCK = threading.Lock()
 
 
 def refresh_export_dir() -> Path:
-    """按当天日期刷新导出目录，跨天运行也能落到新的文件夹。"""
+    """确保导出文件夹存在；失效（如移动硬盘拔掉）时退回默认下载文件夹。"""
     global EXPORT_DIR
-    today = EXPORT_ROOT / time.strftime("%Y%m%d")
-    if today != EXPORT_DIR:
-        EXPORT_DIR = today
+    try:
+        EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+        if EXPORT_DIR.is_dir():
+            return EXPORT_DIR
+    except OSError:
+        pass
+    EXPORT_DIR = DEFAULT_EXPORT_DIR
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     return EXPORT_DIR
+
+
+def export_dir_info() -> dict:
+    """当前导出文件夹与默认值。"""
+    refresh_export_dir()
+    return {
+        "path": str(EXPORT_DIR),
+        "default": str(DEFAULT_EXPORT_DIR),
+        "is_default": str(EXPORT_DIR) == str(DEFAULT_EXPORT_DIR),
+    }
+
+
+def set_export_dir(value: str) -> dict:
+    """设置导出文件夹：必须绝对路径，不存在会创建，成功后写入 settings.json。"""
+    global EXPORT_DIR
+    raw = (value or "").strip().strip('"').strip("'")
+    if not raw:
+        raise ValueError("路径不能为空")
+    path = Path(os.path.expandvars(os.path.expanduser(raw)))
+    if not path.is_absolute():
+        raise ValueError("请填写绝对路径，例如 D:\\Music\\Nightcore")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError(f"无法创建文件夹：{exc}") from exc
+    if not path.is_dir():
+        raise ValueError("该路径不是文件夹")
+    EXPORT_DIR = path
+    _SETTINGS["export_dir"] = str(path)
+    try:
+        SETTINGS_FILE.write_text(json.dumps(_SETTINGS, ensure_ascii=False, indent=1),
+                                 encoding="utf-8")
+    except OSError:
+        pass
+    return export_dir_info()
+
+
+def pick_export_dir(initial: str | None = None) -> str:
+    """弹系统文件夹选择框（PowerShell + WinForms），返回所选路径；取消返回空串。"""
+    out_file = BASE / "_pick_dir.txt"
+    out_file.unlink(missing_ok=True)
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms;"
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+        "$d.Description = '选择 Nightcore 输出文件夹';"
+        "$d.ShowNewFolderButton = $true;"
+        "if ($env:NC_PICK_INIT) { $d.SelectedPath = $env:NC_PICK_INIT };"
+        "if ($d.ShowDialog() -eq 'OK') {"
+        "  [IO.File]::WriteAllText($env:NC_PICK_OUT, $d.SelectedPath, [Text.Encoding]::UTF8)"
+        "}"
+    )
+    env = dict(os.environ, NC_PICK_INIT=str(initial or ""), NC_PICK_OUT=str(out_file))
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, env=env,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip()[:300] or "无法打开文件夹选择框")
+    if out_file.exists():
+        text = out_file.read_text(encoding="utf-8").strip()
+        out_file.unlink(missing_ok=True)
+        return text
+    return ""
 
 
 def _persist() -> None:
@@ -416,7 +496,7 @@ def safe_filename(name: str) -> str:
 
 
 def _unique_export_name(stem: str, ext: str) -> str:
-    """返回不与桌面导出文件夹内现有文件冲突的文件名。"""
+    """返回不与导出文件夹内现有文件冲突的文件名。"""
     name = f"{stem}{ext}"
     i = 2
     while (EXPORT_DIR / name).exists():
@@ -438,7 +518,7 @@ def export_names(input_name: str, speed: float, semitones: float) -> dict:
 
 
 def copy_exports(sources: dict, names: dict) -> dict:
-    """把 WAV / MP3 / 报告复制到桌面导出文件夹，返回实际文件名。"""
+    """把 WAV / MP3 / 报告复制到输出文件夹，返回实际文件名。"""
     refresh_export_dir()
     done = {}
     for kind, src in sources.items():
@@ -926,7 +1006,7 @@ def _process(job_id: str, params: dict) -> None:
             f"  {mp3_path.name}",
             f"  {report_path.name}",
             "",
-            "固定格式导出（桌面 20261128 文件夹）:",
+            "固定格式导出（输出文件夹）:",
             f"  文件夹: {EXPORT_DIR}",
             f"  MP3: {export_files['mp3']}",
             f"  WAV: {export_files['wav']}",

@@ -63,6 +63,16 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云），原文件不会被修改</div>
     </div>
     <div id="fileInfo" class="file-chip hide"></div>
+
+    <div class="row" style="margin-top:16px;align-items:flex-end">
+      <label class="field" style="flex:2;min-width:320px">输出文件夹
+        <input type="text" id="exportDirInput" spellcheck="false" placeholder="默认为下载文件夹"
+               style="font-size:13px;padding:8px;border:1px solid var(--line);border-radius:9px">
+      </label>
+      <button class="ghost" id="pickDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">更改文件夹</button>
+    </div>
+    <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；成品按「日期_原名_速度_半音」命名，可直接改路径后回车</div>
+
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
     <div class="progress"><div class="bar" id="topBar"></div></div>
     <div class="msg" id="topMsg">请先上传音频文件，选好后这里也能直接开始</div>
@@ -298,6 +308,43 @@ drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if(e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
 $('file').addEventListener('change', e => { if(e.target.files[0]) upload(e.target.files[0]); });
 
+// ===== 输出文件夹（与转换参数互不影响，恢复默认不会动它）=====
+async function loadExportDir(){
+  try{
+    const j = await (await fetch('/api/exportdir')).json();
+    if(!j.ok) return;
+    $('exportDirInput').value = j.path;
+    $('exportDirMsg').textContent = j.is_default
+      ? '默认：下载文件夹（' + j.path + '）；成品按「日期_原名_速度_半音」命名'
+      : '当前：' + j.path;
+  }catch(e){}
+}
+async function saveExportDir(path){
+  const j = await (await fetch('/api/exportdir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})})).json();
+  if(!j.ok) throw new Error(j.error || '设置失败');
+  $('exportDirInput').value = j.path;
+  $('exportDirMsg').textContent = '已保存：' + j.path;
+  return j;
+}
+$('pickDirBtn').onclick = async () => {
+  const btn = $('pickDirBtn');
+  btn.disabled = true;
+  $('exportDirMsg').textContent = '请在系统弹窗里选择文件夹…';
+  try{
+    const r = await (await fetch('/api/exportdir/browse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+    if(!r.ok) throw new Error(r.error || '未选择文件夹');
+    await saveExportDir(r.path);
+  }catch(e){ $('exportDirMsg').textContent = '未更改：' + e.message; }
+  finally{ btn.disabled = false; }
+};
+$('exportDirInput').addEventListener('keydown', e => {
+  if(e.key !== 'Enter') return;
+  e.preventDefault();
+  saveExportDir($('exportDirInput').value.trim())
+    .catch(err => { $('exportDirMsg').textContent = '设置失败：' + err.message; });
+});
+loadExportDir();
+
 async function upload(file){
   resetResult(); setMsg('正在上传…');
   try{
@@ -403,7 +450,7 @@ function showResult(j){
   const ex = '/export/' + j.id + '/';
   const exNames = j.export_files || {};
   $('downloads').innerHTML =
-    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">桌面文件夹：${j.export_dir||'—'}<br>固定文件名：${exNames.mp3||'—'}</div>` +
+    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${exNames.mp3||'—'}</div>` +
     `<a class="dl" href="${ex}wav" title="${exNames.wav||''}">↓ 下载 WAV</a>` +
     `<a class="dl" href="${ex}mp3" title="${exNames.mp3||''}">↓ 下载 MP3</a>` +
     `<a class="dl" href="${ex}report" title="${exNames.report||''}">↓ 下载报告</a>` +
@@ -784,7 +831,7 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 self._send(404, b"not found", "text/plain")
                 return
-            path = core.EXPORT_DIR / name
+            path = Path(job.get("export_dir") or core.EXPORT_DIR) / name
             if not path.exists():
                 self._send(404, b"not found", "text/plain")
                 return
@@ -807,6 +854,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
             self._serve_audio(path, ctype)
+            return
+        if u.path == "/api/exportdir":
+            self._json({"ok": True, **core.export_dir_info()})
             return
         if u.path == "/ffmpeg-check":
             ver = subprocess.run([core.FFMPEG, "-version"], capture_output=True,
@@ -908,6 +958,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "任务不存在"}, 404)
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        if u.path == "/api/exportdir":
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self._json({"ok": True, **core.set_export_dir(body.get("path", ""))})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/exportdir/browse":
+            try:
+                picked = core.pick_export_dir(core.export_dir_info()["path"])
+                if not picked:
+                    self._json({"ok": False, "error": "未选择文件夹"}, 400)
+                    return
+                self._json({"ok": True, "path": picked})
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
             return
         if u.path == "/api/cleanup":
             try:

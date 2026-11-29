@@ -4,6 +4,7 @@ __pycache__/
 *.zip
 state.json
 state.tmp
+settings.json
 
 nightcore_agent/uploads/
 nightcore_agent/results/

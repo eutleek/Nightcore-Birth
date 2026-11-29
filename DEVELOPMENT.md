@@ -52,6 +52,7 @@ nightcore_agent\start_nightcore.bat
    ├─ server.py      912 行   HTTP 服务 + 全部前端（HTML 内嵌在模块字符串里）
    ├─ start_nightcore.bat     双击启动
    ├─ state.json             任务索引（运行时生成，可删，删后历史任务不再显示）
+   ├─ settings.json          输出文件夹设置（运行时生成，删后回到默认下载文件夹）
    ├─ compare\               两个实测对比案例报告 + 对方成品 MP3
    ├─ 项目调研_借鉴点.md      Suncore / Stayput 两个同类项目的实现分析与借鉴排序
    ├─ uploads\               上传原文件（按 job_id 命名）
@@ -111,13 +112,15 @@ linked = (speed if pitch_link else 1) * ratio
 
 ### 阶段 6 · 导出
 
-结果目录留一份固定名（`nightcore_version.wav/.mp3/nightcore_report.txt`），同时复制到桌面**当天日期**文件夹，命名：
+结果目录留一份固定名（`nightcore_version.wav/.mp3/nightcore_report.txt`），同时复制到**输出文件夹**，命名：
 
 ```
 YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
 ```
 
-`semitones` = 速度联动 + 额外微调（保调时联动为 0）。重名自动追加 `_2`、`_3`。文件夹与文件名里的日期在每次处理开始时刷新，跨天运行不会写错目录（v7 修复，旧版写死 `20261128`）。
+输出文件夹默认是用户主目录下的 `Downloads`，可在上传卡片里改：输入绝对路径回车，或点「更改文件夹」调系统文件夹选择框（PowerShell + WinForms，不经浏览器，拿到的是真实本机路径）。设置写入 `settings.json`，重启后保留；「恢复默认设置」只重置音频参数，不会动它。路径失效（移动硬盘拔掉）时自动退回默认下载文件夹。
+
+`semitones` = 速度联动 + 额外微调（保调时联动为 0）。重名自动追加 `_2`、`_3`。文件名前缀始终是处理当天日期，跨天也不会重复。
 
 ---
 
@@ -148,9 +151,12 @@ YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
 | GET | `/api/spectrum?job=` | 原版与成品的 48 段频谱 |
 | GET | `/api/audacity?job=` | 用 Audacity 打开成品 WAV |
 | POST | `/api/cleanup` | 按天数清理旧任务文件（v7 新增） |
+| GET | `/api/exportdir` | 读取当前输出文件夹、默认值、是否默认 |
+| POST | `/api/exportdir` | 设置输出文件夹（绝对路径，不存在会创建） |
+| POST | `/api/exportdir/browse` | 弹系统文件夹选择框，返回所选路径 |
 | GET | `/file/{job}/{name}` | 结果目录内三个固定名文件 |
 | GET | `/original/{job}` | 原版音频（A-B 的 A 轨） |
-| GET | `/export/{job}/{kind}` | 桌面导出文件下载，带 UTF-8 文件名 |
+| GET | `/export/{job}/{kind}` | 输出文件夹成品下载，带 UTF-8 文件名（按任务自己的导出目录，不受后续更改影响） |
 | GET | `/ffmpeg-check` | FFmpeg 可用性与版本（诊断用） |
 
 转换参数（`/api/process`、`/api/batch` 共用）：`speed`（1.05–1.5）、`pitch_link`、`normalize`、`two_pass`、`limit`、`tp_target`（−6…−0.5）、`lufs_target`（−23…−9）、`engine`（默认 `rubberband`，v7 修正）、`extra_semitones`（±12）、`mp3_bitrate`。
@@ -164,6 +170,8 @@ YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
 页面卡片顺序：① 上传 → ② 参考音频匹配 → ③ 转换参数 → ④ 原始分析 → ⑤ 结果（试听 / A-B / 频谱 / 报告）→ B 批量 → ⑦ 任务与清理。前端状态全部在内存变量里，无本地存储依赖。
 
 上传卡片内另有一个「开始转换」按钮，与参数卡片里的按钮共用同一个 `startJob()` 和 `setStartEnabled()`：上传成功后两个按钮同时解锁，提交后同时禁用，进度条与提示文字在两处同步显示（`#bar` / `#topBar`、`#msg` / `#topMsg`），参数仍取参数卡片的当前值。
+
+上传卡片里还有「输出文件夹」一行：文本框显示当前路径（可直接输入后回车保存），右侧「更改文件夹」调系统选择框。设置与转换参数完全分离，`resetParams` 不读取也不改写它；页面加载时用 `/api/exportdir` 回填。
 
 参数卡片标题右侧有「恢复默认设置」：把预设、速度（1.15×）、引擎（Rubber Band）、额外半音（0）、真峰值（−1.5 dBTP）、响度标准（−16 LUFS）、码率（VBR）与四个开关全部改回页面初始值，同时刷新音高与峰值的显示文字，按钮短暂变为「已恢复」后复原。
 
@@ -193,7 +201,7 @@ YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
 
 **清理 `/api/cleanup`**
 
-按 `created_at` 找超过 N 天（1–365，默认 14）的任务，删除其 `uploads` 原文件与 `results` 目录，并从索引移除；**桌面导出文件夹里的成品不动**，那是用户交付物。前端"任务与清理"卡片手动触发，不做定时删除。
+按 `created_at` 找超过 N 天（1–365，默认 14）的任务，删除其 `uploads` 原文件与 `results` 目录，并从索引移除；**输出文件夹里的成品不动**，那是用户交付物。前端"任务与清理"卡片手动触发，不做定时删除。
 
 **并发模型**：`ThreadingHTTPServer`，一个请求一个线程；单曲转换各自起后台线程；批量串行；所有 `JOBS`/`BATCHES` 读写加 `LOCK`。适合单用户本机，不做多进程/队列。
 
@@ -223,7 +231,7 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 
 - 上传 → 转换 → 质检全通，`status=done`，引擎 `rubberband`（未传 engine 时后端默认值生效）
 - 时长比 1.149（目标 1.150），响度 −16.02 LUFS，真峰值 −12.79 dBTP
-- 导出三件套落到桌面日期文件夹，报告含"速度倍率: 1.150x"与 `PASS`
+- 导出三件套落到设定的输出文件夹，报告含"速度倍率: 1.150x"与 `PASS`
 - `Range: bytes=0-999` → 206、1000 字节、`Content-Range: 0-999/52642`
 - `/original/{job}` 200
 - 退役接口 `/studio/`、`/api/video/status`、`/videofile/`、`/videoexport/` 全部 404
@@ -248,6 +256,7 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 | v6.1 | 调研 Suncore / Stayput，落地 Rubber Band 引擎 + 独立半音微调 |
 | v6.2 | 试验 DJ 双 Deck 混音，后按用户要求完整回退 |
 | **v7** | 移除视频扩展；A-B 播放器重写修 bug；导出日期改为按天刷新；`state.json` 持久化 + 重启恢复；旧任务清理接口与卡片；后端引擎默认值对齐前端；去掉无效变量与重复分析；频谱窗口放宽到 120 秒；补 `requirements.txt`、`.gitignore`、本档案、git 仓库 |
+| **v8** | 上传卡片新增「开始转换」按钮与独立进度（双按钮共用 `startJob`）；转换参数新增「恢复默认设置」；输出文件夹可设置（默认下载文件夹，`settings.json` 持久化，系统文件夹对话框，与恢复默认互不影响）；上传提示去掉"NCM 自动解码"字样 |
 
 ---
 
@@ -259,7 +268,7 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 4. **批次不持久化**：重启后批次进度视图丢失。
 5. **单进程**：长音频（>10 分钟）渲染期间 Web 仍可响应，但同一时刻多首会排队；没有取消任务的入口。
 6. **无鉴权**：只绑 `127.0.0.1`，本机任意程序可调用接口；不要改成 `0.0.0.0` 直接暴露。
-7. **导出目录是"当天"**：跨天不会自动合并旧目录，桌面会按日期分文件夹堆积，属预期行为。
+7. **输出文件夹靠系统对话框挑选**：走 `powershell.exe -STA` + WinForms 的 `FolderBrowserDialog`，精简系统或被组策略禁用时会失败，此时直接在文本框输入绝对路径回车即可。输出文件夹若在移动硬盘上，拔盘后会自动退回默认下载文件夹，不会中断转换。
 
 ---
 
