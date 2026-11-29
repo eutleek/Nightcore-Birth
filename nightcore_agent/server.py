@@ -71,7 +71,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       </label>
       <button class="ghost" id="pickDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">更改文件夹</button>
     </div>
-    <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；成品按「日期_原名_速度_半音」命名，可直接改路径后回车</div>
+    <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；可直接输入完整路径，或只写桌面/下载里已有的文件夹名（如 20261129）后回车</div>
 
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
     <div class="progress"><div class="bar" id="topBar"></div></div>

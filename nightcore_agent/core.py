@@ -77,15 +77,39 @@ def export_dir_info() -> dict:
     }
 
 
-def set_export_dir(value: str) -> dict:
-    """设置导出文件夹：必须绝对路径，不存在会创建，成功后写入 settings.json。"""
-    global EXPORT_DIR
-    raw = (value or "").strip().strip('"').strip("'")
-    if not raw:
+def _resolve_export_path(raw: str) -> Path:
+    """把用户输入解析成绝对路径。
+
+    接受三种写法：完整绝对路径；「桌面\\20261129」「Desktop/20261129」；
+    只写桌面或下载文件夹里已有的文件夹名（如 20261129）。
+    """
+    home = Path(os.environ.get("USERPROFILE", str(Path.home())))
+    text = (raw or "").strip().strip('"\'“”‘’').strip()
+    if not text:
         raise ValueError("路径不能为空")
-    path = Path(os.path.expandvars(os.path.expanduser(raw)))
-    if not path.is_absolute():
-        raise ValueError("请填写绝对路径，例如 D:\\Music\\Nightcore")
+    if re.fullmatch(r"(桌面|Desktop)", text, re.I):
+        return home / "Desktop"
+    m = re.match(r"(?:桌面|Desktop)[\\/]+(.+)", text, re.I)
+    if m:
+        text = str(home / "Desktop" / m.group(1).strip())
+    path = Path(os.path.expandvars(os.path.expanduser(text)))
+    if path.is_absolute():
+        return path
+    # 裸文件夹名：按桌面 → 下载文件夹 → 用户主目录的顺序找已存在的目录
+    for root in (home / "Desktop", DEFAULT_EXPORT_DIR, home):
+        candidate = root / text
+        if candidate.is_dir():
+            return candidate
+    raise ValueError(
+        "没找到这个文件夹。请填完整路径，例如 C:\\Users\\biaoj\\Desktop\\20261129；"
+        "也可以只写桌面或下载里已有的文件夹名，例如 20261129"
+    )
+
+
+def set_export_dir(value: str) -> dict:
+    """设置输出文件夹：支持绝对路径或桌面/下载里的文件夹名，成功后写入 settings.json。"""
+    global EXPORT_DIR
+    path = _resolve_export_path(value)
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
