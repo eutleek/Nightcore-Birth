@@ -1,16 +1,24 @@
+# 环境与缓存
 .venv/
 __pycache__/
 *.pyc
-*.zip
+
+# 运行时生成（任务数据 / 设置 / 日志）
 state.json
 state.tmp
 settings.json
-
-nightcore_agent/uploads/
-nightcore_agent/results/
-_removed_video_20261128/
 *.log
 *.out
 *.err
-nightcore_agent/compare/*.mp3
+nightcore_agent/uploads/
+nightcore_agent/results/
+
+# 归档与本地备份（不入库）
+_archive/
+_removed_video_20261128/
+*.zip
 *.bundle
+.workbuddy/
+
+# 音频素材（对比报告入库，原版音频不入库）
+nightcore_agent/compare/*.mp3
