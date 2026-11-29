@@ -1,7 +1,6 @@
 """Nightcore 音频转换核心：分析、变速变调、质检、导出。"""
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -426,7 +425,7 @@ def plan_export(original: dict, speed: float, want: str = "auto") -> dict:
         bitrate = pick_mp3_bitrate(need)
     else:
         bitrate = None
-    keep_wav = fmt == "flac"
+    keep_wav = False
 
     sr = int(original.get("sample_rate") or 44100)
     ch = 2 if str(original.get("channels") or "2").find("stereo") >= 0 else 2
@@ -435,7 +434,14 @@ def plan_export(original: dict, speed: float, want: str = "auto") -> dict:
     mp3_mb = (bitrate or 320) * duration / 8 / 1024 if duration else 0
 
     if fmt == "flac":
-        reason = f"源为无损编码（{codec}），真实内容到 {bw or 22.05:.1f} kHz，导出 FLAC 不损失任何细节，大小约 {flac_mb:.0f} MB。"
+        if lossless:
+            reason = f"源为无损编码（{codec}），真实内容到 {bw or 22.05:.1f} kHz，导出 FLAC 不损失任何细节，大小约 {flac_mb:.0f} MB。"
+        else:
+            reason = (
+                f"按手动选择导出 FLAC：内容与源解码结果逐样本一致，不会再多一代有损编码；"
+                f"但源本身是 {src_kbps:.0f} kbps 有损（{codec}，真实上限 {bw or 0:.1f} kHz），"
+                f"FLAC 不会补回缺失的细节，只是体积涨到约 {flac_mb:.0f} MB。"
+            )
     elif lossless and bandlimited:
         reason = (
             f"源编码是 {codec}，但真实高频只到 {bw:.1f} kHz，很可能是低码率有损源转存的。"
@@ -816,46 +822,6 @@ def copy_exports(sources: dict, names: dict) -> dict:
         shutil.copy2(src, target)
         done[kind] = target.name
     return done
-
-
-def find_audacity() -> str | None:
-    """查找本机 Audacity 可执行文件。"""
-    found = shutil.which("audacity")
-    if found:
-        return found
-    roots = [
-        Path(os.environ.get("ProgramFiles", "")),
-        Path(os.environ.get("ProgramFiles(x86)", "")),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "MuseHub" / "apps",
-    ]
-    for root in roots:
-        if not root.exists():
-            continue
-        for pattern in ("Audacity 4/bin/Audacity4.exe",
-                        "Audacity/audacity.exe", "audacity/audacity.exe",
-                        "**/Audacity4.exe", "**/audacity.exe"):
-            hits = sorted(glob.glob(str(root / pattern), recursive=True))
-            if hits:
-                return hits[0]
-    return None
-
-
-def open_in_audacity(job_id: str) -> str:
-    """用 Audacity 打开该任务的 WAV 成品，返回可执行路径。"""
-    exe = find_audacity()
-    if not exe:
-        raise RuntimeError("未找到 Audacity，请确认已安装，或告诉我它的安装路径")
-    with LOCK:
-        job = JOBS.get(job_id)
-    if not job or "outputs" not in job:
-        raise RuntimeError("任务尚未完成，没有可打开的成品")
-    wav = Path(job["result_dir"]) / job["outputs"]["wav"]
-    if not wav.exists():
-        raise RuntimeError("成品文件不存在")
-    subprocess.Popen([exe, str(wav)], stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL)
-    return exe
 
 
 def _speed_chain(sample_rate: int, speed: float, pitch_link: bool,
@@ -1325,15 +1291,14 @@ def _process(job_id: str, params: dict) -> None:
             *[f"  - {n}" for n in notes],
             f"  结论: {'PASS' if passed else 'REWORK（已重试 2 次）'}",
             "",
-            "临时输出文件:",
-            f"  {wav_path.name}（内部中间件，可在 Audacity 里微调）",
+            "任务目录文件（不导出）:",
+            f"  {wav_path.name}（渲染中间件，供质检与试听）",
             *([f"  {flac_path.name}"] if fmt == "flac" else [f"  {mp3_path.name}"]),
             f"  {report_path.name}",
             "",
             "固定格式导出（输出文件夹）:",
             f"  文件夹: {EXPORT_DIR}",
             *([f"  FLAC: {export_files['flac']}"] if fmt == "flac" else [f"  MP3: {export_files['mp3']}"]),
-            *([f"  WAV: {export_files['wav']}"] if plan["keep_wav"] else []),
             f"  报告: {export_files['report']}",
         ]
         report_path.write_text("\n".join(lines), encoding="utf-8")
@@ -1342,8 +1307,6 @@ def _process(job_id: str, params: dict) -> None:
             sources["flac"] = flac_path
         else:
             sources["mp3"] = mp3_path
-        if plan["keep_wav"]:
-            sources["wav"] = wav_path
         copied = copy_exports(sources, export_files)
 
         _set(

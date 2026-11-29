@@ -214,8 +214,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
   <div class="card hide" id="resultCard" data-pane="upload">
     <h2><span class="num">2</span>转换结果 <span id="qcBadge"></span></h2>
     <div class="audio-block">
-      <div class="audio-label">WAV（无损）</div><audio id="wavPlayer" controls preload="metadata"></audio>
-      <div class="audio-label audio-label-2">FLAC（无损压缩）</div><audio id="flacPlayer" controls preload="metadata"></audio>
+      <div class="audio-label audio-label-2" id="outLabel">成品试听</div><audio id="flacPlayer" controls preload="metadata"></audio>
     </div>
     <div id="downloads"></div>
     <div class="grid" id="resultStats"></div>
@@ -292,7 +291,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
       <label class="field">导出格式
         <select id="exportFormat">
           <option value="auto" selected>自动（按源码率与带宽）</option>
-          <option value="flac">FLAC + WAV（无损源）</option>
+          <option value="flac">仅 FLAC（无损）</option>
           <option value="mp3">仅 MP3（省空间）</option>
         </select>
       </label>
@@ -651,7 +650,7 @@ function planText(a){
   const bw = a.bandwidth_khz ? Number(a.bandwidth_khz) : null;
   const lossless = !!a.lossless || codec.startsWith('pcm_') || codec === 'flac' || codec === 'alac';
   const kbps = a.source_kbps ? Math.round(Number(a.source_kbps)) : null;
-  if(lossless && (bw === null || bw >= 17.5)) return '无损源 → FLAC + WAV，不损失细节';
+  if(lossless && (bw === null || bw >= 17.5)) return '无损源 → 仅 FLAC，不损失细节';
   const after = bw ? Math.min(22.05, bw * speed) : null;
   const need = Math.max(256, after ? Math.min(320, Math.ceil(after * 8 / 32) * 32) : 256);
   return (bw ? '真实内容只到 ' + bw.toFixed(1) + ' kHz' : '高频上限未测')
@@ -688,7 +687,9 @@ function showResult(j){
     ['成品大小', j.export_plan?.actual_mp3_mb ? (j.export_plan.actual_mp3_mb + ' MB')
       : (j.export_plan?.actual_flac_mb ? (j.export_plan.actual_flac_mb + ' MB') : '—')],
     ['格式依据', j.export_plan?.reason || '—'],
-    ['二次编码误差', j.export_plan?.null_db != null ? (j.export_plan.null_db + ' dB（越负越透明）') : '—'],
+    ...(j.export_format==='mp3'
+      ? [['二次编码误差', j.export_plan?.null_db != null ? (j.export_plan.null_db + ' dB（越负越透明）') : '—']]
+      : []),
     ['响度模式', j.loudness_mode==='two_pass'?'两遍精准':(j.loudness_mode==='single_pass'?'单遍':(j.loudness_mode==='off'?'关闭':'—'))],
     ['BPM', j.analysis?.tempo_estimate?fmt(j.analysis.tempo_estimate,1)+' BPM':'未检测'],
     ['响度目标', j.lufs_target!=null?fmt(j.lufs_target,1)+' LUFS':'—'],
@@ -699,12 +700,9 @@ function showResult(j){
   const base = '/file/' + j.id + '/';
   const isMp3 = j.export_format === 'mp3';
   const bitrate = j.export_plan?.bitrate_kbps;
-  $('wavPlayer').src = base + j.outputs.wav;
   $('flacPlayer').src = base + (isMp3 ? j.outputs.mp3 : j.outputs.flac);
-  const label1 = document.querySelector('.audio-label');
-  if(label1) label1.textContent = isMp3 ? 'WAV 试听（内部中间件，不导出）' : 'WAV（无损）';
-  const label2 = document.querySelector('.audio-label-2');
-  if(label2) label2.textContent = isMp3 ? ('MP3 ' + (bitrate||'') + ' kbps（成品）') : 'FLAC（无损压缩）';
+  const outLabel = document.getElementById('outLabel');
+  if(outLabel) outLabel.textContent = isMp3 ? ('MP3 ' + (bitrate||'') + ' kbps（成品）') : 'FLAC（无损压缩，成品）';
   abLoad(j);
   $('spectrumBox').innerHTML = '点下方按钮生成频谱对比图';
   const ex = '/export/' + j.id + '/';
@@ -713,18 +711,8 @@ function showResult(j){
   $('downloads').innerHTML =
     `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${mainName||'—'}</div>` +
     `<a class="dl" href="${ex}${isMp3?'mp3':'flac'}" title="${mainName||''}">↓ 下载 ${isMp3?'MP3':'FLAC'}</a>` +
-    (isMp3 ? '' : `<a class="dl" href="${ex}wav" title="${exNames.wav||''}">↓ 下载 WAV</a>`) +
-    `<a class="dl" href="${ex}report" title="${exNames.report||''}">↓ 下载报告</a>` +
-    `<button class="ghost" id="openAudacity" style="margin-top:8px">在 Audacity 中打开 WAV（人工微调）</button>`;
+    `<a class="dl" href="${ex}report" title="${exNames.report||''}">↓ 下载报告</a>`;
   $('report').textContent = j.report || j.error || '';
-  $('openAudacity').onclick = async () => {
-    setMsg('正在打开 Audacity…');
-    try{
-      const r = await fetch('/api/audacity?job='+encodeURIComponent(j.id));
-      const a = await r.json();
-      setMsg(a.ok ? ('已在 Audacity 中打开成品：' + a.path) : ('打开失败：' + a.error));
-    }catch(e){ setMsg('打开失败：'+e.message); }
-  };
   syncTabs();
 }
 async function poll(){
@@ -914,7 +902,7 @@ function pollBatch(){
         const mp3 = it.export_format==='mp3';
         dl = mp3
           ? ` <a class="dl" href="${base}mp3" title="${names.mp3||''}">↓ MP3</a>`
-          : ` <a class="dl" href="${base}flac" title="${names.flac||''}">↓ FLAC</a><a class="dl" href="${base}wav" title="${names.wav||''}">↓ WAV</a>`;
+          : ` <a class="dl" href="${base}flac" title="${names.flac||''}">↓ FLAC</a>`;
       }
       return `<div class="stat" style="margin-bottom:8px">${badge} <b style="display:inline;font-size:13px">${it.input_name||it.id}</b>${it.error?' <span style="color:var(--err);font-size:12px">'+it.error+'</span>':''}${dl}</div>`;
     }).join('');
@@ -1073,14 +1061,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ctype = audio_ctype(path.name)
             self._serve_audio(path, ctype)
-            return
-        if u.path == "/api/audacity":
-            job_id = parse_qs(u.query).get("job", [""])[0]
-            try:
-                exe = core.open_in_audacity(job_id)
-                self._json({"ok": True, "path": exe})
-            except Exception as exc:  # noqa: BLE001
-                self._json({"ok": False, "error": str(exc)}, 400)
             return
         if u.path.startswith("/export/"):
             parts = [unquote(x) for x in u.path.split("/")[2:]]
