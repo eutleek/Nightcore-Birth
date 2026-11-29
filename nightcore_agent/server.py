@@ -48,6 +48,15 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
 .ablegend{font-size:11px;color:var(--muted);margin-top:2px}
 .ab-hidden{display:none}
 .hide{display:none!important}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+.modal{position:fixed;inset:0;background:rgba(20,26,44,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal-box{background:#fff;border-radius:16px;width:min(560px,100%);max-height:86vh;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(16,24,48,.24)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line)}
+.dir-path{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);padding:10px 18px;word-break:break-all;background:#fafbfe;border-bottom:1px solid var(--line)}
+.dir-quick{display:flex;flex-wrap:wrap;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line)}
+.dir-list{overflow:auto;padding:6px 10px;flex:1;min-height:180px}
+.dir-item{display:flex;gap:8px;align-items:center;padding:7px 10px;border-radius:9px;cursor:pointer;font-size:14px}
+.dir-item:hover{background:#f2f4fb}.dir-item.on{background:#eef0fe;color:#4f46e5;font-weight:600}
+.modal-foot{display:flex;justify-content:space-between;gap:10px;padding:14px 18px;border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -72,6 +81,23 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       <button class="ghost" id="pickDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">更改文件夹</button>
     </div>
     <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；可直接输入完整路径，或只写桌面/下载里已有的文件夹名（如 20261129）后回车</div>
+
+    <div id="dirModal" class="modal hide">
+      <div class="modal-box">
+        <div class="modal-head"><b id="dirTitle">选择输出文件夹</b>
+          <button class="ghost" id="dirClose" style="padding:4px 12px;font-size:13px">关闭</button></div>
+        <div class="dir-path" id="dirPath">此电脑</div>
+        <div class="dir-quick" id="dirQuick"></div>
+        <div class="dir-list" id="dirList"></div>
+        <div class="modal-foot">
+          <button class="ghost" id="dirUp" style="font-size:13px;padding:8px 14px">上一级</button>
+          <div style="display:flex;gap:10px">
+            <button class="ghost" id="dirCancel" style="font-size:13px;padding:8px 14px">取消</button>
+            <button id="dirUse" style="font-size:13px;padding:8px 16px">用这个文件夹</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
     <div class="progress"><div class="bar" id="topBar"></div></div>
@@ -326,16 +352,44 @@ async function saveExportDir(path){
   $('exportDirMsg').textContent = '已保存：' + j.path;
   return j;
 }
-$('pickDirBtn').onclick = async () => {
-  const btn = $('pickDirBtn');
-  btn.disabled = true;
-  $('exportDirMsg').textContent = '请在系统弹窗里选择文件夹…';
-  try{
-    const r = await (await fetch('/api/exportdir/browse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
-    if(!r.ok) throw new Error(r.error || '未选择文件夹');
-    await saveExportDir(r.path);
-  }catch(e){ $('exportDirMsg').textContent = '未更改：' + e.message; }
-  finally{ btn.disabled = false; }
+$('pickDirBtn').onclick = () => openDirPicker();
+
+// 页面内文件夹选择器：逐层浏览真实目录，不依赖系统弹窗
+let dirCur = '';
+const escHtml = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function dirLoad(path){
+  const url = '/api/fs/list' + (path ? '?path=' + encodeURIComponent(path) : '');
+  const j = await (await fetch(url)).json();
+  if(!j.ok) throw new Error(j.error || '读取失败');
+  dirCur = j.path;
+  $('dirPath').textContent = dirCur || '此电脑';
+  $('dirUse').disabled = !dirCur;
+  $('dirUp').disabled = !dirCur;
+  $('dirUp').dataset.up = j.parent || '';
+  const cur = $('exportDirInput').value.trim().toLowerCase();
+  $('dirQuick').innerHTML =
+    (j.shortcuts || []).map(s => `<button class="ghost" style="font-size:12px;padding:5px 10px" data-go="${escHtml(s.path)}">${escHtml(s.name)}</button>`).join('')
+    + '<button class="ghost" style="font-size:12px;padding:5px 10px" data-go="">此电脑</button>';
+  $('dirList').innerHTML = (j.dirs || []).map(d =>
+    `<div class="dir-item${d.path.toLowerCase() === cur ? ' on' : ''}" data-go="${escHtml(d.path)}">📁 <span>${escHtml(d.name)}</span></div>`
+  ).join('') || '<div class="msg" style="padding:12px">这里没有子文件夹</div>';
+  $('dirList').querySelectorAll('.dir-item').forEach(el => el.onclick = () => dirLoad(el.dataset.go));
+  $('dirQuick').querySelectorAll('button').forEach(el => el.onclick = () => dirLoad(el.dataset.go));
+}
+async function openDirPicker(){
+  $('dirModal').classList.remove('hide');
+  $('dirList').innerHTML = '<div class="msg" style="padding:12px">正在读取…</div>';
+  try{ await dirLoad($('exportDirInput').value.trim()); }
+  catch(e){ $('dirList').innerHTML = '<div class="msg" style="padding:12px;color:var(--err)">' + escHtml(e.message) + '</div>'; }
+}
+$('dirClose').onclick = () => $('dirModal').classList.add('hide');
+$('dirCancel').onclick = () => $('dirModal').classList.add('hide');
+$('dirModal').addEventListener('click', e => { if(e.target.id === 'dirModal') $('dirModal').classList.add('hide'); });
+$('dirUp').onclick = () => { if($('dirUp').dataset.up !== undefined) dirLoad($('dirUp').dataset.up); };
+$('dirUse').onclick = async () => {
+  if(!dirCur) return;
+  try{ await saveExportDir(dirCur); $('dirModal').classList.add('hide'); }
+  catch(e){ $('exportDirMsg').textContent = '设置失败：' + e.message; }
 };
 $('exportDirInput').addEventListener('keydown', e => {
   if(e.key !== 'Enter') return;
@@ -857,6 +911,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/exportdir":
             self._json({"ok": True, **core.export_dir_info()})
+            return
+        if u.path == "/api/fs/list":
+            qs = parse_qs(u.query)
+            raw = unquote((qs.get("path") or [""])[0]).strip()
+            try:
+                self._json({"ok": True, **core.list_dirs(raw or None)})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(esc)}, 400)
             return
         if u.path == "/ffmpeg-check":
             ver = subprocess.run([core.FFMPEG, "-version"], capture_output=True,

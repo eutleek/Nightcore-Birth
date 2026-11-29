@@ -155,6 +155,41 @@ def pick_export_dir(initial: str | None = None) -> str:
     return ""
 
 
+def _shortcut_dirs() -> list[dict]:
+    """文件选择器上的常用位置。"""
+    home = Path(os.environ.get("USERPROFILE", str(Path.home())))
+    out = []
+    for label, sub in (("桌面", "Desktop"), ("下载", "Downloads"),
+                       ("音乐", "Music"), ("文档", "Documents"), ("图片", "Pictures")):
+        p = home / sub
+        if p.is_dir():
+            out.append({"name": label, "path": str(p)})
+    return out
+
+
+def list_dirs(path: str | None) -> dict:
+    """列出某个文件夹下的子文件夹；path 为空时返回盘符。供页面内选择器使用。"""
+    if not path:
+        drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").exists()]
+        return {"path": "", "dirs": [{"name": d, "path": d} for d in drives],
+                "parent": None, "shortcuts": _shortcut_dirs()}
+    base = _resolve_export_path(path)
+    if not base.is_dir():
+        raise ValueError(f"不是文件夹：{base}")
+    dirs = []
+    try:
+        for child in sorted(base.iterdir(), key=lambda x: x.name.lower()):
+            try:
+                if child.is_dir():
+                    dirs.append({"name": child.name, "path": str(child)})
+            except OSError:
+                continue
+    except PermissionError:
+        pass
+    parent = str(base.parent) if base.parent != base else ""
+    return {"path": str(base), "dirs": dirs, "parent": parent, "shortcuts": _shortcut_dirs()}
+
+
 def _persist() -> None:
     """把任务索引写入 state.json：先写临时文件再替换，避免留下半截文件。"""
     with LOCK:
