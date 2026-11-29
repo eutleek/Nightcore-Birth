@@ -1,6 +1,6 @@
 # Nightcore Birth — 开发档案
 
-版本：v19（2026-11-29）
+版本：v22（2026-11-29）
 项目目录：`C:\Users\biaoj\WorkBuddy\2026-11-28-10-22-21`
 运行入口：`nightcore_agent\start_nightcore.bat`（或 `.venv\Scripts\python.exe nightcore_agent\server.py 8765`）
 
@@ -309,8 +309,8 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 | **v18** | 更名 Nightcore Birth（页面标题、浏览器标题、启动日志、报告首行同步）；视觉系统重做：8pt 间距令牌、统一圆角与阴影、系统字体栈（macOS / Windows / Linux 回退）、`select` 与应用风格统一、禁用态改中性灰；参数页改为三列网格，第三行单独 4 列权重；卡片与统计格 `align-items:stretch` 等高对齐；响应式三档（≤900 / ≤860 参数两列 / ≤720 单列 + 页签换行）、`viewport-fit=cover` 与安全区、44px 触控目标、`:focus-visible` 焦点环、`prefers-reduced-motion`；文案全量校对 |
 | **v19** | 反推参数可用性与精度：`match_reference` 扫描区间由 1.00–1.35 扩到 1.00–1.50（避免 1.4× 以上 Nightcore 被卡在边界）；「反推参数」按钮不再随前置条件置灰，缺原版或参考音频时在卡片内给出具体提示；参考音频改用自定义「选择参考音频」按钮 + 文件名 chip，不再显示原生文件框；反推结果一键填入后自动跳到「转换参数」页 |
 | **v20** | 按内容量与编码代数决定导出格式：新增 `detect_bandwidth_khz`（44.1 kHz 单声道解码、4096 点 FFT、24 帧平均、峰值 -50 dB 判上限），`analyze` 补 `bandwidth_khz` / `source_kbps` / `lossless`；`plan_export` 规则——无损且带宽 ≥17.5 kHz 走 FLAC+WAV，有损源或「无损容器里只有低带宽内容」走 MP3，MP3 码率下限 `MP3_TRANSCODE_FLOOR=256`（实测 192 kbps 在密集段落零差只有 -26 dB，256 起 -31 dB，再往上收益递减），且不低于源码率 98%；新增 `measure_null_db` 零差测试，MP3 模式渲染后自动测一次，误差写进报告与结果卡；`_render` 加 `make_flac` 开关，MP3 模式下不再生成 FLAC、不复制 WAV，内部 WAV 保留供试听与质检；导出名加 `.mp3`，报告新增「源码率 / 真实高频上限 / 导出格式决策 / 二次编码误差」，结果卡显示格式、成品大小、决策依据、零差，播放器与下载按钮按格式切换；参数页新增「导出格式」选择（自动 / FLAC+WAV / 仅 MP3）与实时建议；`export_plan`、`export_format`、`mp3_kbps` 纳入 `state.json` 持久化与 `/api/status` 白名单；修 `export_names` 按扩展名各自编号导致 mp3 与报告序号错位、可能覆盖已有文件的问题，改为四个扩展名共用一个序号 |
-| **v22** | 修「真无损被误判成假无损」：旧 `detect_bandwidth_khz` 用峰值 −50 dB 的绝对阈值，母带偏暗的抒情歌实测只测到 15.8 kHz（实际内容到 20.8 kHz），导致无损源被导出成 MP3；改为 `detect_high_freq` 返回 `bandwidth_khz` + `cliff_khz` / `cliff_db`（最响 25% 帧的平均功率谱，上限阈值放到 −65 dB，另在 5–20 kHz 找 400 Hz 内最大陡降），`plan_export` 用「带宽 <17.5 kHz 或存在 ≥18 dB 断崖」判假无损；`analyze` 增加 `cliff_khz` / `cliff_db`，报告新增「高频断崖」行，参数页分析网格新增该统计，`planText` 优先显示断崖原因。校准：真无损与 320k 陡降 2–5 dB，96k/128k/192k 转存 47/42/43 dB；回归 7 例全部符合预期（Davichi 20.8 kHz 无断崖→FLAC，call 16.3 kHz→MP3，192k 转存 18.4 kHz 断 43 dB→MP3） |
 | **v21** | 去掉人工微调链路：导出不再复制 WAV（`keep_wav` 恒为 False），结果卡删掉「下载 WAV」与「在 Audacity 中打开 WAV」，结果卡的两个播放器合并为一个成品播放器；后端删除 `find_audacity` / `open_in_audacity` 与 `/api/audacity`；导出选项文案改「仅 FLAC（无损）」；报告把 WAV 归入「任务目录文件（不导出）」；有损源手选 FLAC 时的说明改为「内容与源解码逐样本一致、不会多一代有损，但不会补回缺失细节」；FLAC 模式不再显示「二次编码误差」行 |
+| **v22** | 修「真无损被误判成假无损」：旧 `detect_bandwidth_khz` 用峰值 −50 dB 的绝对阈值，母带偏暗的抒情歌实测只测到 15.8 kHz（实际内容到 20.8 kHz），导致无损源被导出成 MP3；改为 `detect_high_freq` 返回 `bandwidth_khz` + `cliff_khz` / `cliff_db`（最响 25% 帧的平均功率谱，上限阈值放到 −65 dB，另在 5–20 kHz 找 400 Hz 内最大陡降），`plan_export` 用「带宽 <17.5 kHz 或存在 ≥18 dB 断崖」判假无损；`analyze` 增加 `cliff_khz` / `cliff_db`，报告新增「高频断崖」行，参数页分析网格新增该统计，`planText` 优先显示断崖原因。校准：真无损与 320k 陡降 2–5 dB，96k/128k/192k 转存 47/42/43 dB；回归 7 例全部符合预期（Davichi 20.8 kHz 无断崖→FLAC，call 16.3 kHz→MP3，192k 转存 18.4 kHz 断 43 dB→MP3） |
 
 ---
 
