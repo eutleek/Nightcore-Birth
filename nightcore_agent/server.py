@@ -57,12 +57,23 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
 .dir-item{display:flex;gap:8px;align-items:center;padding:7px 10px;border-radius:9px;cursor:pointer;font-size:14px}
 .dir-item:hover{background:#f2f4fb}.dir-item.on{background:#eef0fe;color:#4f46e5;font-weight:600}
 .modal-foot{display:flex;justify-content:space-between;gap:10px;padding:14px 18px;border-top:1px solid var(--line)}
+.tabs{display:flex;gap:6px;padding:6px;background:#e9ecf9;border-radius:12px;width:max-content;margin:0 0 18px}
+.tab{border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:14px;font-weight:600;padding:9px 20px;border-radius:9px;cursor:pointer;transition:background .15s,color .15s}
+.tab:hover{color:var(--ink)}
+.tab.active{background:#fff;color:var(--ink);box-shadow:0 2px 10px rgba(24,32,64,.08)}
+.wrap[data-pane="main"] #paramsCard{display:none}
+.wrap[data-pane="params"] > .card:not(#paramsCard){display:none}
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap" data-pane="main">
   <h1>Nightcore 转换工具</h1>
   <p class="sub">上传音频 → 自动分析 → 变速变调 → 温和响度处理 → 质检 → 导出 MP3 / WAV</p>
+
+  <div class="tabs" id="tabBar">
+    <button class="tab active" data-pane="main" type="button">转换</button>
+    <button class="tab" data-pane="params" type="button">转换参数</button>
+  </div>
 
   <div class="card">
     <h2><span>1</span>上传音频</h2>
@@ -120,7 +131,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div id="matchBox" class="stat hide" style="margin-top:12px"></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="paramsCard">
     <h2><span>3</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
     <div class="row">
       <label class="field">速度预设
@@ -422,6 +433,16 @@ $('openFileBtn').onclick = async () => {
   }catch(e){ setMsg('打开失败：' + e.message); }
   finally{ setTimeout(() => { btn.disabled = false; }, 800); }
 };
+// ===== 标签页：转换 / 转换参数 =====
+$('tabBar').querySelectorAll('.tab').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelector('.wrap').dataset.pane = btn.dataset.pane;
+    $('tabBar').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+    history.replaceState(null, '', btn.dataset.pane === 'params' ? '#params' : '#');
+  };
+});
+if(location.hash === '#params') $('tabBar').querySelector('[data-pane="params"]').click();
+
 loadExportDir();
 
 async function upload(file){
