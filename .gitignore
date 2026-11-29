@@ -20,5 +20,8 @@ _removed_video_20261128/
 *.bundle
 .workbuddy/
 
+# 原始需求文档（本地保留，不入库）
+Nightcore_全文.txt
+
 # 音频素材（对比报告入库，原版音频不入库）
 nightcore_agent/compare/*.mp3
