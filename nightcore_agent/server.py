@@ -1,4 +1,4 @@
-"""Nightcore 转换工具本地 Web 服务（仅用 Python 标准库）。"""
+"""Nightcore Birth 本地 Web 服务（仅用 Python 标准库）。"""
 from __future__ import annotations
 
 import json
@@ -30,57 +30,129 @@ HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nightcore 转换工具</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f9">
+<meta name="color-scheme" content="light">
+<title>Nightcore Birth</title>
 <style>
-:root{--bg:#f6f7fb;--card:#ffffff;--ink:#1b2233;--muted:#68718a;--line:#e3e7f0;--accent:#5b5bd6;--accent2:#7c3aed;--ok:#0f9d58;--warn:#d97706;--err:#dc2626}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-.wrap{max-width:920px;margin:0 auto;padding:32px 20px 64px}
-h1{font-size:28px;margin:0 0 6px;letter-spacing:-.5px}.sub{color:var(--muted);margin:0 0 24px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;margin-bottom:18px;box-shadow:0 4px 18px rgba(24,32,64,.04)}
-.card h2{font-size:16px;margin:0 0 14px;display:flex;align-items:center;gap:8px}.card h2 span{width:22px;height:22px;border-radius:7px;background:#eeecff;color:var(--accent);display:grid;place-items:center;font-size:12px}
-.drop{border:2px dashed #cdd4e6;border-radius:14px;padding:28px;text-align:center;cursor:pointer;transition:.2s;background:#fbfcff}
-.drop:hover,.drop.over{border-color:var(--accent);background:#f4f3ff}.drop input{display:none}.drop b{color:var(--accent)}
-.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.file-chip{background:#f0f2f8;border-radius:10px;padding:8px 12px;font-size:13px;color:var(--muted)}
-label.field{display:flex;flex-direction:column;gap:7px;font-size:13px;color:var(--muted);min-width:220px;flex:1}
-input[type=range]{accent-color:var(--accent)}.val{font-weight:700;color:var(--accent)}
-.checks{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;font-size:14px}.checks label{display:flex;gap:7px;align-items:center;cursor:pointer}
-button{border:0;border-radius:10px;padding:11px 20px;font-size:14px;font-weight:600;cursor:pointer;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;box-shadow:0 4px 12px rgba(91,91,214,.25)}
-button:disabled{opacity:.5;cursor:not-allowed;box-shadow:none}.ghost{background:#eef0f6;color:var(--ink);box-shadow:none}
-.progress{height:8px;border-radius:99px;background:#eceef5;overflow:hidden;margin:14px 0 6px}.bar{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#22c55e);transition:width .35s}
-.msg{font-size:13px;color:var(--muted)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stat{background:#f8f9fd;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px}.stat b{display:block;font-size:15px;color:var(--ink)}
-audio{width:100%;height:40px}.dl{display:inline-flex;align-items:center;gap:6px;text-decoration:none;background:#eef0f6;color:var(--ink);border-radius:9px;padding:8px 12px;font-size:13px;font-weight:600;margin:4px 6px 0 0}
-pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px solid var(--line);border-radius:10px;padding:14px;font-size:12px;color:#374151;max-height:260px;overflow:auto}
-.badge{display:inline-block;padding:3px 9px;border-radius:99px;font-size:12px;font-weight:700}.ok{background:#e7f7ed;color:var(--ok)}.warn{background:#fff3e0;color:var(--warn)}.err{background:#fee2e2;color:var(--err)}
-.abbar{background:#f8f9fd;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-.abbar input[type=range]{width:100%;accent-color:var(--accent)}
-.abtime{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:6px}
+:root{
+  --bg:#f4f5f9;--surface:#fff;--surface-2:#f8f9fc;--surface-3:#eceef6;
+  --ink:#151a24;--ink-2:#3c4356;--muted:#5d6679;--line:#e1e5ef;
+  --brand:#5457d6;--brand-2:#6b3fd0;--brand-weak:#ecebff;
+  --ok:#0b7d46;--ok-bg:#e6f7ee;--warn:#9a5405;--warn-bg:#fdf0dd;--err:#be1c1c;--err-bg:#fdeaea;
+  --r-sm:8px;--r-md:12px;--r-lg:16px;
+  --s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:20px;--s-6:24px;--s-8:32px;
+  --shadow-sm:0 1px 2px rgba(18,24,40,.05),0 4px 14px rgba(18,24,40,.05);
+  --shadow-md:0 10px 32px rgba(18,24,40,.12);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,"Noto Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Hiragino Sans GB",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--font);-webkit-font-smoothing:antialiased}
+.wrap{max-width:920px;margin:0 auto;padding:var(--s-8) var(--s-5) 64px;padding-left:max(var(--s-5),env(safe-area-inset-left));padding-right:max(var(--s-5),env(safe-area-inset-right))}
+h1{font-size:clamp(22px,3.2vw,30px);line-height:1.25;margin:0 0 var(--s-1);letter-spacing:-.4px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 var(--s-6)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--s-6);margin-bottom:var(--s-4);box-shadow:var(--shadow-sm)}
+.card h2{font-size:16px;line-height:1.4;margin:0 0 var(--s-4);display:flex;align-items:center;gap:var(--s-2)}
+.card h2 .num{flex:0 0 24px;width:24px;height:24px;border-radius:8px;background:var(--brand-weak);color:var(--brand);display:grid;place-items:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.drop{border:1.5px dashed #c6cddf;border-radius:var(--r-md);padding:var(--s-8) var(--s-4);text-align:center;cursor:pointer;background:#fbfcff;transition:border-color .15s,background .15s}
+.drop:hover,.drop.over{border-color:var(--brand);background:#f4f3ff}
+.drop input{display:none}.drop b{color:var(--brand)}
+.row{display:flex;gap:var(--s-4);align-items:flex-end;flex-wrap:wrap}
+label.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted);min-width:0;flex:1 1 220px}
+.params-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-4) var(--s-5);align-items:end}
+.params-row + .params-row{margin-top:var(--s-4)}
+.params-row-4{grid-template-columns:1.15fr .8fr 1fr 1fr}
+.params-row .stat{min-height:0;padding:var(--s-3);justify-content:center}
+.field-dir{flex:2 1 320px}
+.text-input{width:100%;font:13px/1.3 var(--font);color:var(--ink);padding:10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);transition:border-color .15s,box-shadow .15s}
+.text-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(84,87,214,.14);outline:none}
+.btn-sm{font-size:13px;padding:9px 14px}
+.audio-block{margin-top:var(--s-4)}
+.audio-label{font-size:13px;color:var(--muted);margin-bottom:5px}
+.audio-label-2{margin-top:var(--s-3)}
+input[type=range]{accent-color:var(--brand);width:100%;height:24px;cursor:pointer}
+input[type=checkbox]{accent-color:var(--brand);width:16px;height:16px;cursor:pointer}
+select{font:13px/1.3 var(--font);color:var(--ink);background-color:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);padding:9px 30px 9px 10px;width:100%;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 16px) 55%,calc(100% - 11px) 55%;background-size:5px 5px,5px 5px;background-repeat:no-repeat;transition:border-color .15s,box-shadow .15s}
+select:focus,.text-input:focus,input[type=text]:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(84,87,214,.14);outline:none}
+.val{font-weight:700;color:var(--brand)}
+.checks{display:flex;gap:var(--s-5);flex-wrap:wrap;margin-top:var(--s-4);font-size:14px}
+.checks label{display:flex;gap:var(--s-2);align-items:center;cursor:pointer}
+button{border:0;border-radius:10px;padding:10px 18px;font:600 14px/1.3 var(--font);cursor:pointer;background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;box-shadow:0 4px 14px rgba(84,87,214,.22);transition:filter .15s,transform .1s}
+button:hover:not(:disabled){filter:brightness(1.06)}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{background:var(--surface-3);color:var(--muted);opacity:1;cursor:not-allowed;box-shadow:none;filter:none}
+.ghost{background:var(--surface-3);color:var(--ink-2);box-shadow:none}
+.ghost:hover:not(:disabled){background:#e3e6f2}
+.progress{height:8px;border-radius:999px;background:var(--surface-3);overflow:hidden;margin:var(--s-4) 0 6px}
+.bar{height:100%;width:0;background:linear-gradient(90deg,var(--brand),#22a06b);transition:width .35s}
+.msg{font-size:13px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--s-3);align-items:stretch}
+.stat{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:var(--s-3);font-size:13px;display:flex;flex-direction:column;justify-content:center;gap:2px;min-height:64px}
+.stat b{display:block;color:var(--ink);font-size:15px;line-height:1.45;word-break:break-word}
+.stat span{color:var(--muted)}
+#downloads{margin-top:var(--s-4)}
+#resultStats{margin-top:var(--s-4)}
+audio{width:100%;height:40px;display:block}
+.dl{display:inline-flex;align-items:center;gap:6px;text-decoration:none;background:var(--surface-3);color:var(--ink-2);border-radius:9px;padding:9px 13px;font-size:13px;font-weight:600;margin:4px 6px 0 0;transition:background .15s}
+.dl:hover{background:#e3e6f2}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:var(--s-3);font:12px/1.7 var(--mono);color:var(--ink-2);max-height:320px;overflow:auto}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.5;background:var(--surface-3);color:var(--ink-2)}
+.ok{background:var(--ok-bg);color:var(--ok)}
+.warn{background:var(--warn-bg);color:var(--warn)}
+.err{background:var(--err-bg);color:var(--err)}
+.abbar{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s-3) var(--s-4)}
+.abtime{display:flex;justify-content:space-between;gap:var(--s-3);font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
 .ablegend{font-size:11px;color:var(--muted);margin-top:2px}
 .ab-hidden{display:none}
-.hide{display:none!important}@media(max-width:640px){.grid{grid-template-columns:1fr}}
-.modal{position:fixed;inset:0;background:rgba(20,26,44,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
-.modal-box{background:#fff;border-radius:16px;width:min(560px,100%);max-height:86vh;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(16,24,48,.24)}
-.modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line)}
-.dir-path{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--muted);padding:10px 18px;word-break:break-all;background:#fafbfe;border-bottom:1px solid var(--line)}
-.dir-quick{display:flex;flex-wrap:wrap;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line)}
+.hide{display:none!important}
+.modal{position:fixed;inset:0;background:rgba(16,22,38,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:var(--s-5)}
+.modal-box{background:var(--surface);border-radius:var(--r-lg);width:min(560px,100%);max-height:86vh;display:flex;flex-direction:column;box-shadow:var(--shadow-md);overflow:hidden}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);padding:var(--s-4) var(--s-4);border-bottom:1px solid var(--line)}
+.dir-path{font:13px/1.5 var(--mono);color:var(--muted);padding:10px var(--s-4);word-break:break-all;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.dir-quick{display:flex;flex-wrap:wrap;gap:var(--s-2);padding:var(--s-3) var(--s-4);border-bottom:1px solid var(--line)}
 .dir-list{overflow:auto;padding:6px 10px;flex:1;min-height:180px}
-.dir-item{display:flex;gap:8px;align-items:center;padding:7px 10px;border-radius:9px;cursor:pointer;font-size:14px}
-.dir-item:hover{background:#f2f4fb}.dir-item.on{background:#eef0fe;color:#4f46e5;font-weight:600}
-.modal-foot{display:flex;justify-content:space-between;gap:10px;padding:14px 18px;border-top:1px solid var(--line)}
-.tabs{display:flex;gap:6px;padding:6px;background:#e9ecf9;border-radius:12px;width:max-content;margin:0 0 18px}
-.tab{border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:14px;font-weight:600;padding:9px 20px;border-radius:9px;cursor:pointer;transition:background .15s,color .15s}
-.tab:hover{color:var(--ink)}
-.tab.active{background:#fff;color:var(--ink);box-shadow:0 2px 10px rgba(24,32,64,.08)}
+.dir-item{display:flex;gap:var(--s-2);align-items:center;padding:8px 10px;border-radius:9px;cursor:pointer;font-size:14px}
+.dir-item:hover{background:var(--surface-2)}
+.dir-item.on{background:var(--brand-weak);color:var(--brand);font-weight:600}
+.modal-foot{display:flex;justify-content:space-between;gap:var(--s-3);padding:var(--s-3) var(--s-4);border-top:1px solid var(--line)}
+.tabs{display:flex;gap:var(--s-1);padding:var(--s-1);background:var(--surface-3);border-radius:var(--r-md);width:max-content;max-width:100%;margin:0 0 var(--s-5);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{border:0;background:transparent;color:var(--muted);font:600 14px/1.3 var(--font);padding:8px 16px;border-radius:9px;cursor:pointer;white-space:nowrap;box-shadow:none;transition:background .15s,color .15s}
+.tab:hover{color:var(--ink);background:transparent;filter:none}
+.tab.active{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm);filter:none}
 .tab.cond{display:none}
 .wrap .card{display:none}
 .wrap .card.on{display:block}
 .wrap .card.on.hide{display:none}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:var(--r-sm)}
+@media(max-width:900px){.wrap{padding-top:var(--s-6)}}
+@media(max-width:860px){.params-row,.params-row-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){
+  .wrap{padding:var(--s-5) var(--s-4) 48px}
+  .card{padding:var(--s-4);border-radius:var(--r-md)}
+  .tabs{width:100%}
+  .tab{padding:8px 13px;font-size:13px}
+  .row{gap:var(--s-3)}
+  label.field{flex:1 1 100%}
+  .grid{grid-template-columns:1fr}
+  .stat{min-height:0}
+  .row > .stat{flex:1 1 100%}
+  .params-row,.params-row-4{grid-template-columns:1fr}
+  .tabs{flex-wrap:wrap}
+  button{min-height:44px}
+  audio{height:44px}
+}
+@media(max-width:420px){h1{font-size:20px}.card h2{font-size:15px}.wrap{padding:var(--s-4) var(--s-3) 40px}}
+@media(hover:none){.dl,.dir-item,.tab{min-height:44px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>Nightcore 转换工具</h1>
-  <p class="sub">上传音频 → 自动分析 → 变速变调 → 温和响度处理 → 质检 → 导出 FLAC / WAV</p>
+  <h1>Nightcore Birth</h1>
+  <p class="sub">上传音频，变速变调后导出 FLAC / WAV 无损成品</p>
 
   <div class="tabs" id="tabBar">
     <button class="tab active" data-pane="upload" type="button">转换</button>
@@ -92,23 +164,22 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card on" data-pane="upload">
-    <h2><span>1</span>上传音频</h2>
+    <h2><span class="num">1</span>上传音频</h2>
     <div class="drop" id="drop">
       <input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
       <div>点击选择文件，或把音频拖到这里</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云），原文件不会被修改</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云音乐加密格式），原文件不会被修改</div>
     </div>
     <div id="fileInfo" class="file-chip hide"></div>
 
-    <div class="row" style="margin-top:16px;align-items:flex-end">
-      <label class="field" style="flex:2;min-width:320px">输出文件夹
-        <input type="text" id="exportDirInput" spellcheck="false" placeholder="默认为下载文件夹"
-               style="font-size:13px;padding:8px;border:1px solid var(--line);border-radius:9px">
+    <div class="row" style="margin-top:var(--s-4)">
+      <label class="field field-dir">输出文件夹
+        <input class="text-input" type="text" id="exportDirInput" spellcheck="false" placeholder="默认为下载文件夹">
       </label>
-      <button class="ghost" id="pickDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">更改文件夹</button>
-      <button class="ghost" id="openDirBtn" style="font-size:13px;font-weight:600;padding:9px 14px">打开文件夹</button>
+      <button class="ghost btn-sm" id="pickDirBtn">更改文件夹</button>
+      <button class="ghost btn-sm" id="openDirBtn">打开文件夹</button>
     </div>
-    <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；可直接输入完整路径，或只写桌面/下载里已有的文件夹名（如 20261129）后回车</div>
+    <div class="msg" id="exportDirMsg" style="margin-top:6px">默认为下载文件夹；可直接输入完整路径，也可只写桌面或下载文件夹里已有的文件夹名（如 20261129），回车保存</div>
 
     <div id="dirModal" class="modal hide">
       <div class="modal-box">
@@ -130,24 +201,24 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
     <div class="progress"><div class="bar" id="topBar"></div></div>
     <div class="row" style="margin-top:2px;align-items:center;justify-content:space-between;gap:12px">
-      <div class="msg" id="topMsg" style="margin:0">请先上传音频文件，选好后这里也能直接开始</div>
+      <div class="msg" id="topMsg" style="margin:0">请先上传音频文件，选好文件后可在这里直接开始</div>
       <button class="ghost hide" id="openFileBtn" style="font-size:13px;font-weight:600;padding:7px 14px;white-space:nowrap">打开文件</button>
     </div>
   </div>
 
   <div class="card hide" id="resultCard" data-pane="upload">
-    <h2><span>2</span>转换结果 <span id="qcBadge"></span></h2>
-    <div>
-      <div style="font-size:13px;color:var(--muted);margin-bottom:5px">WAV（无损）</div><audio id="wavPlayer" controls></audio>
-      <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">FLAC（无损压缩）</div><audio id="flacPlayer" controls></audio>
+    <h2><span class="num">2</span>转换结果 <span id="qcBadge"></span></h2>
+    <div class="audio-block">
+      <div class="audio-label">WAV（无损）</div><audio id="wavPlayer" controls preload="metadata"></audio>
+      <div class="audio-label audio-label-2">FLAC（无损压缩）</div><audio id="flacPlayer" controls preload="metadata"></audio>
     </div>
-    <div id="downloads" style="margin-top:14px"></div>
-    <div class="grid" id="resultStats" style="margin-top:16px"></div>
+    <div id="downloads"></div>
+    <div class="grid" id="resultStats"></div>
   </div>
 
   <div class="card" data-pane="ref">
-    <h2><span>3</span>参考音频匹配（可选）</h2>
-    <p class="sub" style="margin:0 0 12px;font-size:13px">上传别人转好的 Nightcore，自动反推它用了多少倍速 / 半音，一键复刻。需先上传原版。</p>
+    <h2><span class="num">3</span>参考音频匹配（可选）</h2>
+    <p class="sub" style="margin:0 0 12px;font-size:13px">上传别人做好的 Nightcore，自动反推它的速度倍率与音高变化，一键复刻。需先上传原版。</p>
     <div class="row">
       <label class="field">参考音频
         <input type="file" id="refFile" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm" style="font-size:13px">
@@ -158,8 +229,8 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card" id="paramsCard" data-pane="params">
-    <h2><span>4</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
-    <div class="row">
+    <h2><span class="num">4</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
+    <div class="params-row">
       <label class="field">速度预设
         <select id="preset">
           <option value="modern">经典标准（1.35x，约 +5.2 半音）</option>
@@ -174,26 +245,26 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
       <label class="field">速度倍率
         <input type="range" id="speed" min="1.05" max="1.5" step="0.01" value="1.15">
       </label>
-      <div class="stat" style="min-width:150px">当前速度 <b id="speedVal" class="val">1.15x</b><span id="pitchVal">约 +2.42 半音</span></div>
+      <div class="stat">当前速度 <b id="speedVal" class="val">1.15x</b><span id="pitchVal">约 +2.42 半音</span></div>
     </div>
-    <div class="row" style="margin-top:12px">
+    <div class="params-row">
       <label class="field">变速引擎
         <select id="engine">
           <option value="rubberband" selected>Rubber Band（高质量，推荐）</option>
-          <option value="asetrate">FFmpeg asetrate（原引擎）</option>
+          <option value="asetrate">FFmpeg asetrate（重采样，较粗糙）</option>
         </select>
       </label>
       <label class="field">音高微调（半音）
         <input type="range" id="extraPitch" min="-12" max="12" step="0.5" value="0">
       </label>
-      <div class="stat" style="min-width:150px">额外 <b id="extraPitchVal" class="val">0 半音</b><span id="totalPitch">总变化 +2.42 半音</span></div>
+      <div class="stat">额外 <b id="extraPitchVal" class="val">0 半音</b><span id="totalPitch">总变化 +2.42 半音</span></div>
     </div>
-    <div class="row" style="margin-top:12px">
+    <div class="params-row params-row-4">
       <label class="field">真峰值目标（防爆音）
         <input type="range" id="tp" min="-6" max="-0.5" step="0.1" value="-1.5">
       </label>
-      <div class="stat" style="min-width:150px">目标 <b id="tpVal" class="val">-1.5 dBTP</b></div>
-      <label class="field" style="max-width:200px">响度标准
+      <div class="stat">目标 <b id="tpVal" class="val">-1.5 dBTP</b></div>
+      <label class="field">响度标准
         <select id="lufs">
           <option value="-16" selected>Apple Music（−16 LUFS）</option>
           <option value="-14">Spotify / YouTube（−14）</option>
@@ -202,19 +273,19 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
           <option value="-23">EBU R128 广播（−23）</option>
         </select>
       </label>
-      <label class="field" style="max-width:200px">FLAC 压缩级别
+      <label class="field">FLAC 压缩级别
         <select id="flacLevel">
-          <option value="5" selected>5（默认，速度与体积平衡）</option>
-          <option value="8">8（更小，编码慢一点）</option>
-          <option value="12">12（最小，编码最慢）</option>
-          <option value="0">0（最快，体积最大）</option>
+          <option value="5" selected>5（默认）</option>
+          <option value="8">8（更小，稍慢）</option>
+          <option value="12">12（最小，最慢）</option>
+          <option value="0">0（最快，最大）</option>
         </select>
       </label>
     </div>
     <div class="checks">
       <label><input type="checkbox" id="pitchLink" checked> 音高与速度联动（传统 Nightcore）</label>
       <label><input type="checkbox" id="normalize" checked> 响度标准化</label>
-      <label><input type="checkbox" id="twoPass" checked> 两遍精准归一化（更准、更保动态）</label>
+      <label><input type="checkbox" id="twoPass" checked> 两遍精准归一化（更准确，保留动态）</label>
       <label><input type="checkbox" id="limit" checked> 防爆音限制</label>
     </div>
     <div style="margin-top:18px"><button id="start" disabled>开始转换</button></div>
@@ -223,13 +294,13 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card hide" id="analysisCard" data-pane="detail">
-    <h2><span>5</span>原始音频分析</h2>
+    <h2><span class="num">5</span>原始音频分析</h2>
     <div class="grid" id="analysisGrid"></div>
   </div>
 
   <div class="card hide" id="abCard" data-pane="detail">
-    <h2 style="margin-top:0"><span>6</span>A-B 同步试听对比</h2>
-    <p class="sub" style="font-size:12px;margin:0 0 10px">共用一个时间轴（以原版秒数为准），成品按速度倍率自动对齐。播放中只有漂移超过 0.15 秒才悄悄校正一次，不会反复跳转打断播放。</p>
+    <h2 style="margin-top:0"><span class="num">6</span>A-B 同步试听对比</h2>
+    <p class="sub" style="font-size:12px;margin:0 0 10px">两条轨道共用一条时间轴（以原版秒数为准），成品按速度倍率自动对齐。播放中只有漂移超过 0.15 秒才校正一次，不会反复跳转打断播放。</p>
     <div class="row" style="margin-bottom:10px">
       <button id="abPlay">▶ 同步播放</button>
       <button class="ghost" id="abPause">⏸ 暂停</button>
@@ -239,41 +310,41 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div class="abbar">
       <input type="range" id="abSeek" min="0" max="1000" value="0" step="1">
       <div class="abtime"><span id="abNowA">A 0:00 / 0:00</span><span id="abNowB">B 0:00 / 0:00</span></div>
-      <div class="ablegend">拖动滑杆，两条轨道跳到同一音乐位置</div>
+      <div class="ablegend">拖动滑杆可让两条轨道跳到同一音乐位置</div>
     </div>
     <audio id="origPlayer" preload="auto" class="ab-hidden"></audio>
     <audio id="compPlayer" preload="auto" class="ab-hidden"></audio>
   </div>
 
   <div class="card hide" id="specCard" data-pane="detail">
-    <h2 style="margin-top:0"><span>7</span>频谱对比</h2>
-    <p class="sub" style="font-size:12px;margin:0 0 10px">横轴频率（对数，20Hz–11kHz），纵轴相对能量 dB。虚线为原版，实线为成品。</p>
-    <div id="spectrumBox" style="min-height:40px;color:var(--muted);font-size:13px">点下方按钮生成频谱图</div>
+    <h2 style="margin-top:0"><span class="num">7</span>频谱对比</h2>
+    <p class="sub" style="font-size:12px;margin:0 0 10px">横轴为频率（对数刻度，20 Hz–11 kHz），纵轴为相对能量（dB）。虚线为原版，实线为成品。</p>
+    <div id="spectrumBox" style="min-height:40px;color:var(--muted);font-size:13px">点下方按钮生成频谱对比图</div>
     <button class="ghost" id="specBtn" style="margin-top:8px">生成频谱对比图</button>
   </div>
 
   <div class="card hide" id="reportCard" data-pane="detail">
-    <h2 style="margin-top:0"><span>8</span>处理报告</h2>
+    <h2 style="margin-top:0"><span class="num">8</span>处理报告</h2>
     <pre id="report"></pre>
   </div>
 
   <div class="card" data-pane="batch">
-    <h2><span>9</span>批量处理</h2>
+    <h2><span class="num">9</span>批量处理</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">一次选择多首，用上面同一组参数串行转换（避免资源争抢）。</p>
     <div class="drop" id="batchDrop">
       <input type="file" id="batchFiles" multiple accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
-      <div>点击选择多首，或把多个文件拖到这里</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:6px">不改变上面的单曲参数；逐首排队处理</div>
+      <div>点击选择多个文件，或把它们拖到这里</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">沿用「转换参数」页的当前设置，逐首串行处理</div>
     </div>
     <div style="margin-top:12px"><button id="batchStart" disabled>开始批量转换</button></div>
     <div class="progress"><div class="bar" id="batchBar"></div></div>
-    <div class="msg" id="batchMsg">请先选择多个文件</div>
+    <div class="msg" id="batchMsg">请先选择文件</div>
     <div id="batchList" style="margin-top:12px"></div>
   </div>
 
   <div class="card" data-pane="cleanup">
-    <h2><span>10</span>任务与清理</h2>
-    <p class="sub" style="margin:0 0 12px;font-size:13px">任务索引存在 state.json，重启服务后历史成品仍可下载；上传的原文件和中间产物按保留天数清理。</p>
+    <h2><span class="num">10</span>任务与清理</h2>
+    <p class="sub" style="margin:0 0 12px;font-size:13px">任务索引保存在 state.json，重启服务后历史成品仍可下载；上传的原文件与中间产物按保留天数清理。</p>
     <div class="row">
       <label class="field" style="max-width:180px">保留天数
         <input type="number" id="keepDays" value="14" min="1" max="365" style="font-size:13px;padding:8px;border:1px solid var(--line);border-radius:9px">
@@ -582,7 +653,7 @@ function showResult(j){
   $('wavPlayer').src = base + j.outputs.wav;
   $('flacPlayer').src = base + cmpName;
   abLoad(j);
-  $('spectrumBox').innerHTML = '点下方按钮生成频谱图';
+  $('spectrumBox').innerHTML = '点下方按钮生成频谱对比图';
   const ex = '/export/' + j.id + '/';
   const exNames = j.export_files || {};
   const hasFlac = !!exNames.flac;
@@ -1176,7 +1247,7 @@ def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
-    print(f"Nightcore 转换工具已启动：{url}")
+    print(f"Nightcore Birth 已启动：{url}")
     if "--no-browser" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

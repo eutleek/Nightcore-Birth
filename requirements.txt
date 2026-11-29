@@ -1,4 +1,4 @@
-# Nightcore 转换工具运行依赖（Python 3.13 实测）
+# Nightcore Birth 运行依赖（Python 3.13 实测）
 numpy==2.5.5
 mutagen==1.48.1
 ncmdump==0.1.1

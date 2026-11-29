@@ -1066,7 +1066,7 @@ def _process(job_id: str, params: dict) -> None:
         export_files = export_names(job["input_name"], speed, semitone_value)
 
         lines = [
-            "Nightcore 转换完成" if passed else "Nightcore 转换完成（质检有警告）",
+            "Nightcore Birth 转换完成" if passed else "Nightcore Birth 转换完成（质检有警告）",
             "",
             f"原文件名: {job['input_name']}",
             f"原始时长: {original.get('duration')} 秒",
