@@ -164,6 +164,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
         <select id="preset">
           <option value="modern">经典标准（1.35x，约 +5.2 半音）</option>
           <option value="original">原始模板（1.28x，约 +4.3 半音）</option>
+          <option value="faded">褪色（1.20x，约 +3.16 半音）</option>
           <option value="classic">经典 Nightcore（1.18x，约 +2.87 半音）</option>
           <option value="soft" selected>柔和复刻（1.15x，约 +2.42 半音）</option>
           <option value="light">轻度加速（1.10x，约 +1.65 半音）</option>
@@ -330,7 +331,7 @@ function syncNormControls(){
 }
 $('normalize').addEventListener('change', syncNormControls);
 syncNormControls();
-const PRESET_SPEED = {modern:1.35, original:1.28, classic:1.18, soft:1.15, light:1.10};
+const PRESET_SPEED = {modern:1.35, original:1.28, faded:1.20, classic:1.18, soft:1.15, light:1.10};
 $('preset').addEventListener('change', () => {
   const v = $('preset').value;
   if(PRESET_SPEED[v]) $('speed').value = String(PRESET_SPEED[v]);
