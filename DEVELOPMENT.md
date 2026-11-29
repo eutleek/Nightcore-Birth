@@ -1,6 +1,6 @@
 # Nightcore 转换工具 — 开发档案
 
-版本：v15（2026-11-29）
+版本：v16（2026-11-29）
 项目目录：`C:\Users\biaoj\WorkBuddy\2026-11-28-10-22-21`
 运行入口：`nightcore_agent\start_nightcore.bat`（或 `.venv\Scripts\python.exe nightcore_agent\server.py 8765`）
 
@@ -173,11 +173,11 @@ YYYYMMDD_原名_1.15x_+2.42半音.{wav,flac,txt}
 
 ## 六、前端结构与 A-B 播放器
 
-页面卡片顺序：① 上传 → ② 参考音频匹配 → ③ 转换参数 → ④ 原始分析 → ⑤ 结果 → A-B 试听 → 频谱 → 报告 → B 批量 → ⑦ 任务与清理（v14 起每张卡片各占一个页签）。前端状态全部在内存变量里，无本地存储依赖。
+页面卡片顺序：① 上传 → ② 转换结果 → ③ 参考音频匹配 → ④ 转换参数 → ⑤ 原始分析 → ⑥ A-B 试听 → ⑦ 频谱 → ⑧ 报告 → ⑨ 批量 → ⑩ 任务与清理（v16 起序号按这个顺序重编，页面实际显示也按此排列）。前端状态全部在内存变量里，无本地存储依赖。
 
-v14 起每张卡片是一个独立标签页：`.wrap .card` 带 `data-pane`（`upload / ref / params / analysis / result / ab / spec / report / batch / cleanup`），当前页的卡片加 `on` 类，其余 `display:none`；顶栏 `#tabBar` 每个 `.tab` 用同名 `data-pane` 对应。`setPane(name)` 负责切换并 `history.replaceState` 写 `#name`，加载时读 `location.hash` 直接落到对应页。
+v14 起每张卡片带 `data-pane`，当前页的卡片加 `on` 类，其余 `display:none`；顶栏 `#tabBar` 每个 `.tab` 用同名 `data-pane` 对应，一个页签可对应多张卡（v16 的「分析与试听」就挂了分析、A-B、频谱、报告四张）。`setPane(name)` 负责切换并 `history.replaceState` 写 `#name`，加载时读 `location.hash` 直接落到对应页。
 
-分析 / 结果 / A-B / 频谱 / 报告这五个页签带 `cond` 类，默认不显示；`syncTabs()` 按卡片是否还带 `hide` 类决定显隐，任务完成 `showResult()` 时一起放出来，`resetResult()` 时收回并自动退回「转换」页。单曲转换结束会自动跳到「结果」页，省得用户还停在转换页等。
+v16 的页签共 6 个：转换（上传 + 结果）、参考匹配、转换参数、分析与试听、批量、任务。结果卡跟着上传卡放在同一页，进度跑完往下就是成品；「分析与试听」带 `cond` 类，四张卡只要有一张不带 `hide` 就显示，靠 `syncTabs()` 统一判定，`resetResult()` 时收回并退回「转换」页。
 
 上传卡片内另有一个「开始转换」按钮，与参数卡片里的按钮共用同一个 `startJob()` 和 `setStartEnabled()`：上传成功后两个按钮同时解锁，提交后同时禁用，进度条与提示文字在两处同步显示（`#bar` / `#topBar`、`#msg` / `#topMsg`），参数仍取参数卡片的当前值。
 
@@ -295,6 +295,7 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 | **v13** | 顶部新增「转换 / 转换参数」标签页，转换参数卡片独立成页；`data-pane` 控制显隐，`#params` 可直接定位参数页 |
 | **v14** | 导出格式由 MP3 改为 FLAC：`_render` 改 `-c:a flac -compression_level`，参数 `mp3_bitrate` → `flac_level`（默认 5），导出名与结果文件改 `.flac`；参数卡「MP3 码率」换成「FLAC 压缩级别」；结果卡播放器改 `flacPlayer`；`/export` 与 `/api/openfile` 支持 `flac` 并对旧任务回退 mp3；`/file` 显式返回 `audio/flac`（Windows `mimetypes` 不认 `.flac`） |
 | **v15** | 每张卡片各自独立标签页（转换 / 参考匹配 / 转换参数 / 分析 / 结果 / A-B 试听 / 频谱 / 报告 / 批量 / 任务）；结果卡拆成结果、A-B、频谱、报告四张卡；分析、结果、A-B、频谱、报告五个页签按数据就绪自动出现，完成后自动跳到「结果」页 |
+| **v16** | 按使用顺序重排：结果卡移到上传卡下方（同一个「转换」页，播完进度直接看到成品），播放器提到结果卡最前（播放器 → 下载 → 统计）；分析、A-B、频谱、报告合并成「分析与试听」一个页签，页签收敛到 6 个；卡片序号按页面实际顺序重编 1–10 |
 
 ---
 

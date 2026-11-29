@@ -86,11 +86,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <button class="tab active" data-pane="upload" type="button">转换</button>
     <button class="tab" data-pane="ref" type="button">参考匹配</button>
     <button class="tab" data-pane="params" type="button">转换参数</button>
-    <button class="tab cond" data-pane="analysis" type="button">分析</button>
-    <button class="tab cond" data-pane="result" type="button">结果</button>
-    <button class="tab cond" data-pane="ab" type="button">A-B 试听</button>
-    <button class="tab cond" data-pane="spec" type="button">频谱</button>
-    <button class="tab cond" data-pane="report" type="button">报告</button>
+    <button class="tab cond" data-pane="detail" type="button">分析与试听</button>
     <button class="tab" data-pane="batch" type="button">批量</button>
     <button class="tab" data-pane="cleanup" type="button">任务</button>
   </div>
@@ -139,8 +135,18 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     </div>
   </div>
 
+  <div class="card hide" id="resultCard" data-pane="upload">
+    <h2><span>2</span>转换结果 <span id="qcBadge"></span></h2>
+    <div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:5px">WAV（无损）</div><audio id="wavPlayer" controls></audio>
+      <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">FLAC（无损压缩）</div><audio id="flacPlayer" controls></audio>
+    </div>
+    <div id="downloads" style="margin-top:14px"></div>
+    <div class="grid" id="resultStats" style="margin-top:16px"></div>
+  </div>
+
   <div class="card" data-pane="ref">
-    <h2><span>2</span>参考音频匹配（可选）</h2>
+    <h2><span>3</span>参考音频匹配（可选）</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">上传别人转好的 Nightcore，自动反推它用了多少倍速 / 半音，一键复刻。需先上传原版。</p>
     <div class="row">
       <label class="field">参考音频
@@ -152,7 +158,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card" id="paramsCard" data-pane="params">
-    <h2><span>3</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
+    <h2><span>4</span>转换参数<button class="ghost" id="resetParams" style="margin-left:auto;font-size:12px;font-weight:600;padding:5px 11px;border-radius:8px">恢复默认设置</button></h2>
     <div class="row">
       <label class="field">速度预设
         <select id="preset">
@@ -215,23 +221,13 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div class="msg" id="msg">请先上传音频文件</div>
   </div>
 
-  <div class="card hide" id="analysisCard" data-pane="analysis">
-    <h2><span>4</span>原始音频分析</h2>
+  <div class="card hide" id="analysisCard" data-pane="detail">
+    <h2><span>5</span>原始音频分析</h2>
     <div class="grid" id="analysisGrid"></div>
   </div>
 
-  <div class="card hide" id="resultCard" data-pane="result">
-    <h2><span>5</span>转换结果 <span id="qcBadge"></span></h2>
-    <div class="grid" id="resultStats"></div>
-    <div style="margin-top:16px">
-      <div style="font-size:13px;color:var(--muted);margin-bottom:5px">WAV（无损）</div><audio id="wavPlayer" controls></audio>
-      <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">FLAC（无损压缩）</div><audio id="flacPlayer" controls></audio>
-    </div>
-    <div id="downloads" style="margin-top:14px"></div>
-  </div>
-
-  <div class="card hide" id="abCard" data-pane="ab">
-    <h2 style="margin-top:0"><span>A</span>A-B 同步试听对比</h2>
+  <div class="card hide" id="abCard" data-pane="detail">
+    <h2 style="margin-top:0"><span>6</span>A-B 同步试听对比</h2>
     <p class="sub" style="font-size:12px;margin:0 0 10px">共用一个时间轴（以原版秒数为准），成品按速度倍率自动对齐。播放中只有漂移超过 0.15 秒才悄悄校正一次，不会反复跳转打断播放。</p>
     <div class="row" style="margin-bottom:10px">
       <button id="abPlay">▶ 同步播放</button>
@@ -248,20 +244,20 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <audio id="compPlayer" preload="auto" class="ab-hidden"></audio>
   </div>
 
-  <div class="card hide" id="specCard" data-pane="spec">
-    <h2 style="margin-top:0"><span>S</span>频谱对比</h2>
+  <div class="card hide" id="specCard" data-pane="detail">
+    <h2 style="margin-top:0"><span>7</span>频谱对比</h2>
     <p class="sub" style="font-size:12px;margin:0 0 10px">横轴频率（对数，20Hz–11kHz），纵轴相对能量 dB。虚线为原版，实线为成品。</p>
     <div id="spectrumBox" style="min-height:40px;color:var(--muted);font-size:13px">点下方按钮生成频谱图</div>
     <button class="ghost" id="specBtn" style="margin-top:8px">生成频谱对比图</button>
   </div>
 
-  <div class="card hide" id="reportCard" data-pane="report">
-    <h2 style="margin-top:0"><span>6</span>处理报告</h2>
+  <div class="card hide" id="reportCard" data-pane="detail">
+    <h2 style="margin-top:0"><span>8</span>处理报告</h2>
     <pre id="report"></pre>
   </div>
 
   <div class="card" data-pane="batch">
-    <h2><span>B</span>批量处理</h2>
+    <h2><span>9</span>批量处理</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">一次选择多首，用上面同一组参数串行转换（避免资源争抢）。</p>
     <div class="drop" id="batchDrop">
       <input type="file" id="batchFiles" multiple accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
@@ -275,7 +271,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
   </div>
 
   <div class="card" data-pane="cleanup">
-    <h2><span>7</span>任务与清理</h2>
+    <h2><span>10</span>任务与清理</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">任务索引存在 state.json，重启服务后历史成品仍可下载；上传的原文件和中间产物按保留天数清理。</p>
     <div class="row">
       <label class="field" style="max-width:180px">保留天数
@@ -469,8 +465,9 @@ function setPane(pane){
 }
 function syncTabs(){
   $('tabBar').querySelectorAll('.tab.cond').forEach(b => {
-    const card = cardOf(b.dataset.pane);
-    b.style.display = (card && !card.classList.contains('hide')) ? 'inline-block' : 'none';
+    const ready = [...document.querySelectorAll('.wrap .card[data-pane="' + b.dataset.pane + '"]')]
+      .some(c => !c.classList.contains('hide'));
+    b.style.display = ready ? 'inline-block' : 'none';
   });
   const active = $('tabBar').querySelector('.tab.active');
   if(!active || active.style.display === 'none') setPane('upload');
@@ -618,7 +615,7 @@ async function poll(){
     if(['done','warning','failed'].includes(j.status)){
       $('openFileBtn').classList.toggle('hide', j.status === 'failed' || !jobId);
       showResult(j); setStartEnabled(true); clearInterval(timer); timer=null;
-      setPane('result');
+      setPane('upload');
     }else{
       clearInterval(timer); timer=setTimeout(poll,500);
     }
