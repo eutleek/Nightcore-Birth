@@ -43,7 +43,7 @@ _PERSIST_KEYS = (
     "decoded_from_ncm", "result_dir", "created_at", "analysis", "speed",
     "engine", "extra_semitones", "linked_semitones", "semitones",
     "tp_target", "lufs_target", "loudness_standard", "speed_standard",
-    "loudness_mode", "mp3_bitrate", "mp3_kbps", "output_duration", "outputs",
+    "loudness_mode", "flac_level", "flac_kbps", "output_duration", "outputs",
     "export_dir", "export_files", "qc_notes", "qc_pass", "report", "error",
     "match_result",
 )
@@ -167,8 +167,8 @@ def open_export_folder(value: str | None = None) -> dict:
     return {"path": str(path)}
 
 
-def open_result_file(job_id: str, kind: str = "mp3") -> dict:
-    """用系统默认程序打开某个任务的成品（优先 mp3，missing 时退回 wav）。"""
+def open_result_file(job_id: str, kind: str = "flac") -> dict:
+    """用系统默认程序打开某个任务的成品（优先 flac，缺失时退回 wav）。"""
     with LOCK:
         job = JOBS.get(job_id)
         if not job:
@@ -177,7 +177,7 @@ def open_result_file(job_id: str, kind: str = "mp3") -> dict:
         folder = Path(job.get("export_dir") or EXPORT_DIR)
     if not files:
         raise ValueError("该任务还没有导出文件")
-    order = [kind] + [k for k in ("mp3", "wav") if k != kind]
+    order = [kind] + [k for k in ("flac", "wav") if k != kind]
     for k in order:
         name = files.get(k)
         if name and (folder / name).exists():
@@ -608,13 +608,13 @@ def export_names(input_name: str, speed: float, semitones: float) -> dict:
     base = f"{time.strftime('%Y%m%d')}_{stem}_{speed:.2f}x_{semitones:+.2f}半音"
     return {
         "wav": _unique_export_name(base, ".wav"),
-        "mp3": _unique_export_name(base, ".mp3"),
+        "flac": _unique_export_name(base, ".flac"),
         "report": _unique_export_name(base, ".txt"),
     }
 
 
 def copy_exports(sources: dict, names: dict) -> dict:
-    """把 WAV / MP3 / 报告复制到输出文件夹，返回实际文件名。"""
+    """把 WAV / FLAC / 报告复制到输出文件夹，返回实际文件名。"""
     refresh_export_dir()
     done = {}
     for kind, src in sources.items():
@@ -751,13 +751,13 @@ def _filter_chain(sample_rate: int, speed: float, pitch_link: bool,
     return ",".join(parts), mode
 
 
-def _render(input_path: Path, wav_path: Path, mp3_path: Path,
+def _render(input_path: Path, wav_path: Path, flac_path: Path,
             sample_rate: int, speed: float, pitch_link: bool,
             normalize: bool, limit: bool, tp_target: float = -1.5,
-            mp3_bitrate: str = "vbr", two_pass: bool = True,
+            flac_level: int = 5, two_pass: bool = True,
             lufs_target: float = -16.0, engine: str = "asetrate",
             extra_semitones: float = 0.0) -> str:
-    """渲染 WAV + MP3，返回本次使用的响度模式（two_pass/single_pass/off）。"""
+    """渲染 WAV + FLAC，返回本次使用的响度模式（two_pass/single_pass/off）。"""
     measured: dict | None = None
     if normalize and two_pass:
         measured = _measure_for_loudnorm(
@@ -781,15 +781,13 @@ def _render(input_path: Path, wav_path: Path, mp3_path: Path,
     if proc.returncode != 0:
         raise RuntimeError(f"WAV 渲染失败: {proc.stderr[-1200:]}")
 
-    if mp3_bitrate == "vbr":
-        mp3_opts = ["-q:a", "2"]  # 约 190 kbps 高质量 VBR
-    else:
-        mp3_opts = ["-b:a", f"{mp3_bitrate}k"]  # 128/192/320 CBR
+    level = max(0, min(12, int(flac_level)))
     proc = _run(
-        ["-y", "-i", str(wav_path), "-c:a", "libmp3lame", *mp3_opts, str(mp3_path)]
+        ["-y", "-i", str(wav_path), "-c:a", "flac",
+         "-compression_level", str(level), str(flac_path)]
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"MP3 渲染失败: {proc.stderr[-1200:]}")
+        raise RuntimeError(f"FLAC 渲染失败: {proc.stderr[-1200:]}")
     return mode
 
 
@@ -1014,9 +1012,11 @@ def _process(job_id: str, params: dict) -> None:
         except (TypeError, ValueError):
             lufs_target = -16.0
         lufs_target = min(-9.0, max(-23.0, lufs_target))
-        mp3_bitrate = str(params.get("mp3_bitrate", "vbr"))
-        if mp3_bitrate not in ("vbr", "128", "192", "320"):
-            mp3_bitrate = "vbr"
+        try:
+            flac_level = int(params.get("flac_level", 5))
+        except (TypeError, ValueError):
+            flac_level = 5
+        flac_level = max(0, min(12, flac_level))
         two_pass = bool(params.get("two_pass", True))
         engine = str(params.get("engine", "asetrate"))
         if engine not in ("asetrate", "rubberband"):
@@ -1029,7 +1029,7 @@ def _process(job_id: str, params: dict) -> None:
         sample_rate = int(original.get("sample_rate") or 44100)
 
         wav_path = result_dir / "nightcore_version.wav"
-        mp3_path = result_dir / "nightcore_version.mp3"
+        flac_path = result_dir / "nightcore_version.flac"
         report_path = result_dir / "nightcore_report.txt"
         refresh_export_dir()
 
@@ -1044,9 +1044,9 @@ def _process(job_id: str, params: dict) -> None:
             _progress(job_id, 30 + attempt * 15,
                       f"转换中（第 {attempt + 1} 次，速度 {current_speed:.2f}x）")
             loudness_mode = _render(
-                input_path, wav_path, mp3_path, sample_rate,
+                input_path, wav_path, flac_path, sample_rate,
                 current_speed, pitch_link, normalize, limit, tp_target,
-                mp3_bitrate, two_pass, lufs_target, engine, extra_semitones,
+                flac_level, two_pass, lufs_target, engine, extra_semitones,
             )
             _progress(job_id, 65 + attempt * 10, "质检中")
             output = analyze(wav_path, with_bpm=False)
@@ -1060,9 +1060,9 @@ def _process(job_id: str, params: dict) -> None:
         linked_semitones = 12 * math.log2(speed) if pitch_link else 0.0
         semitone_value = linked_semitones + extra_semitones
         output_duration = (last_output or {}).get("duration") if wav_path.exists() else None
-        mp3_kbps = None
-        if output_duration and mp3_path.exists():
-            mp3_kbps = mp3_path.stat().st_size * 8 / output_duration / 1000
+        flac_kbps = None
+        if output_duration and flac_path.exists():
+            flac_kbps = flac_path.stat().st_size * 8 / output_duration / 1000
         export_files = export_names(job["input_name"], speed, semitone_value)
 
         lines = [
@@ -1071,7 +1071,8 @@ def _process(job_id: str, params: dict) -> None:
             f"原文件名: {job['input_name']}",
             f"原始时长: {original.get('duration')} 秒",
             f"输出时长: {output_duration} 秒",
-            f"MP3 码率: {mp3_kbps:.1f} kbps（{('VBR 高质量' if mp3_bitrate == 'vbr' else mp3_bitrate + ' kbps CBR')}）" if mp3_kbps else "MP3 码率: —",
+            f"FLAC: 无损，压缩级别 {flac_level}"
+            + (f"，平均码率 {flac_kbps:.1f} kbps" if flac_kbps else ""),
             f"速度倍率: {speed:.3f}x（{speed_standard_name(speed)}）",
             f"变速引擎: {'Rubber Band（高质量）' if engine == 'rubberband' else 'FFmpeg asetrate（原引擎）'}",
             f"音高变化: {'+' if semitone_value >= 0 else ''}{semitone_value:.2f} 半音"
@@ -1099,18 +1100,18 @@ def _process(job_id: str, params: dict) -> None:
             "",
             "临时输出文件:",
             f"  {wav_path.name}",
-            f"  {mp3_path.name}",
+            f"  {flac_path.name}",
             f"  {report_path.name}",
             "",
             "固定格式导出（输出文件夹）:",
             f"  文件夹: {EXPORT_DIR}",
-            f"  MP3: {export_files['mp3']}",
+            f"  FLAC: {export_files['flac']}",
             f"  WAV: {export_files['wav']}",
             f"  报告: {export_files['report']}",
         ]
         report_path.write_text("\n".join(lines), encoding="utf-8")
         copied = copy_exports(
-            {"wav": wav_path, "mp3": mp3_path, "report": report_path},
+            {"wav": wav_path, "flac": flac_path, "report": report_path},
             export_files,
         )
 
@@ -1129,12 +1130,12 @@ def _process(job_id: str, params: dict) -> None:
             loudness_standard=loudness_standard_name(lufs_target) if normalize else "未启用",
             speed_standard=speed_standard_name(speed),
             loudness_mode=loudness_mode,
-            mp3_bitrate=mp3_bitrate,
-            mp3_kbps=round(mp3_kbps, 1) if mp3_kbps else None,
+            flac_level=flac_level,
+            flac_kbps=round(flac_kbps, 1) if flac_kbps else None,
             output_duration=output_duration,
             outputs={
                 "wav": wav_path.name,
-                "mp3": mp3_path.name,
+                "flac": flac_path.name,
                 "report": report_path.name,
             },
             export_dir=str(EXPORT_DIR),

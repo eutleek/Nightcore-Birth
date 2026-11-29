@@ -1,6 +1,6 @@
 # Nightcore 转换工具 — 开发档案
 
-版本：v13（2026-11-29）
+版本：v14（2026-11-29）
 项目目录：`C:\Users\biaoj\WorkBuddy\2026-11-28-10-22-21`
 运行入口：`nightcore_agent\start_nightcore.bat`（或 `.venv\Scripts\python.exe nightcore_agent\server.py 8765`）
 
@@ -57,7 +57,7 @@ nightcore_agent\start_nightcore.bat
    ├─ compare\               两个实测对比案例报告 + 对方成品 MP3
    ├─ 项目调研_借鉴点.md      Suncore / Stayput 两个同类项目的实现分析与借鉴排序
    ├─ uploads\               上传原文件（按 job_id 命名）
-   └─ results\               每个任务的 WAV / MP3 / 报告
+   └─ results\               每个任务的 WAV / FLAC / 报告
 ```
 
 ---
@@ -99,7 +99,9 @@ linked = (speed if pitch_link else 1) * ratio
 
 **关键约定**：两遍模式不再追加 `alimiter`。实测加上 limiter 会把 −16 LUFS 抬到 −14，破坏精准目标；单遍或关闭标准化时才用 `alimiter`（阈值按真峰值目标换算线性幅度）。测量失败自动降级为单遍。
 
-输出先写 `pcm_s16le` WAV（采样率沿用原文件），再由 WAV 转 MP3：`libmp3lame` + `-q:a 2`（VBR，约 190 kbps），或 128/192/320 CBR。
+输出先写 `pcm_s16le` WAV（采样率沿用原文件），再由 WAV 转 FLAC：`-c:a flac -compression_level N`（默认 5，可选 8 / 12 / 0；无损，码率随内容浮动，实测流行歌曲约 400–700 kbps）。
+
+v14 起不再生成 MP3，理由是有损编码在变速变调后的高频和瞬态上会二次损伤，而 FLAC 与 WAV 内容位深一致、体积约为 WAV 的六到七成。旧任务（改版前生成的）仍保留 mp3，前端与 `/export` 会对它们回退到 mp3。
 
 ### 阶段 5 · 质检与返工（`_quality_check`）
 
@@ -113,10 +115,10 @@ linked = (speed if pitch_link else 1) * ratio
 
 ### 阶段 6 · 导出
 
-结果目录留一份固定名（`nightcore_version.wav/.mp3/nightcore_report.txt`），同时复制到**输出文件夹**，命名：
+结果目录留一份固定名（`nightcore_version.wav/.flac/nightcore_report.txt`），同时复制到**输出文件夹**，命名：
 
 ```
-YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
+YYYYMMDD_原名_1.15x_+2.42半音.{wav,flac,txt}
 ```
 
 输出文件夹默认是用户主目录下的 `Downloads`，可在上传卡片里改：输入路径回车，或点「更改文件夹」打开页面内目录浏览器（`GET /api/fs/list` 逐层列子目录，从盘符进入，带桌面/下载/音乐/文档/图片快捷入口与「上一级」，选中后点「用这个文件夹」写回）。输入稍宽松：完整路径直接生效；`桌面\20261129`、`Desktop/20261129` 会映射到桌面同名目录；只写 `20261129` 这类名字时，按桌面 → 下载 → 用户主目录的顺序找已存在的目录。设置写入 `settings.json`，重启后保留；「恢复默认设置」只重置音频参数，不会动它。路径失效（移动硬盘拔掉）时自动退回默认下载文件夹。
@@ -157,13 +159,13 @@ YYYYMMDD_原名_1.15x_+2.42半音.{wav,mp3,txt}
 | POST | `/api/exportdir/browse` | 旧版系统文件夹对话框，v10 起弃用（选中无响应），仅保留代码 |
 | GET | `/api/fs/list?path=` | 列出某个文件夹下的子文件夹（path 为空返回盘符），供页面内选择器 |
 | POST | `/api/openfolder` | 在资源管理器打开输出文件夹（body 可选 `path`，空则用当前设置） |
-| POST | `/api/openfile` | 用默认程序打开某个任务的成品（`job` + `kind`，缺省 mp3，缺失时退回 wav） |
+| POST | `/api/openfile` | 用默认程序打开某个任务的成品（`job` + `kind`，缺省 flac，缺失时依次退回 wav / mp3） |
 | GET | `/file/{job}/{name}` | 结果目录内三个固定名文件 |
 | GET | `/original/{job}` | 原版音频（A-B 的 A 轨） |
-| GET | `/export/{job}/{kind}` | 输出文件夹成品下载，带 UTF-8 文件名（按任务自己的导出目录，不受后续更改影响） |
+| GET | `/export/{job}/{kind}` | 输出文件夹成品下载，带 UTF-8 文件名（按任务自己的导出目录，不受后续更改影响）；`kind` 取 `wav/flac/report`，旧任务的 `flac` 自动回退到 `mp3` |
 | GET | `/ffmpeg-check` | FFmpeg 可用性与版本（诊断用） |
 
-转换参数（`/api/process`、`/api/batch` 共用）：`speed`（1.05–1.5）、`pitch_link`、`normalize`、`two_pass`、`limit`、`tp_target`（−6…−0.5）、`lufs_target`（−23…−9）、`engine`（默认 `rubberband`，v7 修正）、`extra_semitones`（±12）、`mp3_bitrate`。
+转换参数（`/api/process`、`/api/batch` 共用）：`speed`（1.05–1.5）、`pitch_link`、`normalize`、`two_pass`、`limit`、`tp_target`（−6…−0.5）、`lufs_target`（−23…−9）、`engine`（默认 `rubberband`，v7 修正）、`extra_semitones`（±12）、`flac_level`（0–12，默认 5）。
 
 音频传输统一走 `_serve_audio`，支持 `Range` 分段（206 + `Content-Range`），大文件不再整读内存，播放器可拖动。
 
@@ -236,8 +238,8 @@ v13 起顶部有「转换 / 转换参数」两个标签页：`.wrap` 上的 `dat
 | 引擎 | Rubber Band | 备选 asetrate |
 | 响度 | −16 LUFS | Apple Music 标准；可选 −14 Spotify/YouTube、−13 Amazon、−18 播客、−23 EBU R128 |
 | 真峰值 | −1.5 dBTP | 可调 −6…−0.5 |
-| MP3 | VBR q2（约 190k） | 可选 320 / 192 / 128 CBR |
-| 输出 | WAV + MP3 + 报告 | |
+| FLAC | 压缩级别 5 | 无损；可选 8（更小）/ 12（最小最慢）/ 0（最快最大） |
+| 输出 | WAV + FLAC + 报告 | |
 
 Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组模板约加速 25–30%（160–180 BPM），维基百科现代定义约 35%（≈ +5 半音）。所以速度上限开到 1.5×，前端在下拉里标注归属。响度是真有国际标准的部分（ITU-R BS.1770 / EBU R128），工具按目标平台给预设。
 
@@ -289,6 +291,7 @@ Nightcore 没有正式国际标准，只有风格约定：原始挪威二人组�
 | **v11** | 「更改文件夹」旁新增「打开文件夹」：`core.open_export_folder()` 用 `os.startfile` 在当前输出目录拉起资源管理器，接口 `POST /api/openfolder` |
 | **v12** | 进度条下「处理完成 · 100%」右侧新增「打开文件」：完成后出现、失败隐藏，`POST /api/openfile` 用默认播放器打开成品 mp3（缺失退回 wav）；隐藏输出文件夹下方的「当前：…」说明行 |
 | **v13** | 顶部新增「转换 / 转换参数」标签页，转换参数卡片独立成页；`data-pane` 控制显隐，`#params` 可直接定位参数页 |
+| **v14** | 导出格式由 MP3 改为 FLAC：`_render` 改 `-c:a flac -compression_level`，参数 `mp3_bitrate` → `flac_level`（默认 5），导出名与结果文件改 `.flac`；参数卡「MP3 码率」换成「FLAC 压缩级别」；结果卡播放器改 `flacPlayer`；`/export` 与 `/api/openfile` 支持 `flac` 并对旧任务回退 mp3；`/file` 显式返回 `audio/flac`（Windows `mimetypes` 不认 `.flac`） |
 
 ---
 

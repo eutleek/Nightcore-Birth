@@ -16,6 +16,16 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import core
 
+
+def audio_ctype(name: str) -> str:
+    """显式给出常见音频类型，避免 Windows 上 .flac 落到 octet-stream。"""
+    ext = Path(name).suffix.lower()
+    if ext == ".flac":
+        return "audio/flac"
+    if ext == ".mp3":
+        return "audio/mpeg"
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
 HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -68,7 +78,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
 <body>
 <div class="wrap" data-pane="main">
   <h1>Nightcore 转换工具</h1>
-  <p class="sub">上传音频 → 自动分析 → 变速变调 → 温和响度处理 → 质检 → 导出 MP3 / WAV</p>
+  <p class="sub">上传音频 → 自动分析 → 变速变调 → 温和响度处理 → 质检 → 导出 FLAC / WAV</p>
 
   <div class="tabs" id="tabBar">
     <button class="tab active" data-pane="main" type="button">转换</button>
@@ -175,12 +185,12 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
           <option value="-23">EBU R128 广播（−23）</option>
         </select>
       </label>
-      <label class="field" style="max-width:200px">MP3 码率
-        <select id="bitrate">
-          <option value="vbr" selected>VBR 高质量（约 190k）</option>
-          <option value="320">320 kbps CBR</option>
-          <option value="192">192 kbps CBR</option>
-          <option value="128">128 kbps CBR</option>
+      <label class="field" style="max-width:200px">FLAC 压缩级别
+        <select id="flacLevel">
+          <option value="5" selected>5（默认，速度与体积平衡）</option>
+          <option value="8">8（更小，编码慢一点）</option>
+          <option value="12">12（最小，编码最慢）</option>
+          <option value="0">0（最快，体积最大）</option>
         </select>
       </label>
     </div>
@@ -205,7 +215,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div class="grid" id="resultStats"></div>
     <div style="margin-top:16px">
       <div style="font-size:13px;color:var(--muted);margin-bottom:5px">WAV（无损）</div><audio id="wavPlayer" controls></audio>
-      <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">MP3（高音质）</div><audio id="mp3Player" controls></audio>
+      <div style="font-size:13px;color:var(--muted);margin:12px 0 5px">FLAC（无损压缩）</div><audio id="flacPlayer" controls></audio>
     </div>
     <div id="downloads" style="margin-top:14px"></div>
 
@@ -276,7 +286,7 @@ const currentParams = () => ({
   lufs_target: parseFloat($('lufs').value),
   engine: $('engine').value,
   extra_semitones: parseFloat($('extraPitch').value),
-  mp3_bitrate: $('bitrate').value
+  flac_level: parseInt($('flacLevel').value, 10)
 });
 
 const startBtns = ['start', 'startTop'].map(id => $(id));
@@ -329,7 +339,7 @@ $('resetParams').onclick = () => {
   $('extraPitch').value = '0';
   $('tp').value = '-1.5';
   $('lufs').value = '-16';
-  $('bitrate').value = 'vbr';
+  $('flacLevel').value = '5';
   $('pitchLink').checked = true;
   $('normalize').checked = true;
   $('twoPass').checked = true;
@@ -427,7 +437,7 @@ $('openFileBtn').onclick = async () => {
   btn.disabled = true;
   try{
     const j = await (await fetch('/api/openfile',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({job:jobId, kind:'mp3'})})).json();
+      body:JSON.stringify({job:jobId, kind:'flac'})})).json();
     if(!j.ok) throw new Error(j.error || '打不开文件');
     setMsg('已用默认播放器打开：' + j.path.split(/[\\/]/).pop());
   }catch(e){ setMsg('打开失败：' + e.message); }
@@ -533,8 +543,8 @@ function showResult(j){
     ['速度', fmt(j.speed,3)+'x'],['音高变化', j.semitones!=null?((j.semitones>=0?'+':'')+j.semitones+' 半音'):'—'],
     ['变速引擎', j.engine==='rubberband'?'Rubber Band（高质量）':'FFmpeg asetrate'],
     ['音高微调', j.extra_semitones!=null?((j.extra_semitones>=0?'+':'')+j.extra_semitones+' 半音'):'—'],
-    ['输出时长', fmt(j.output_duration,2)+' 秒'],['MP3 码率', j.mp3_kbps?fmt(j.mp3_kbps,1)+' kbps':'—'],
-    ['码率模式', j.mp3_bitrate==='vbr'?'VBR 高质量':(j.mp3_bitrate?j.mp3_bitrate+' kbps CBR':'—')],
+    ['输出时长', fmt(j.output_duration,2)+' 秒'],['FLAC 平均码率', j.flac_kbps?fmt(j.flac_kbps,1)+' kbps':'—'],
+    ['FLAC 压缩级别', j.flac_level!=null?String(j.flac_level)+'（无损）':'—'],
     ['响度模式', j.loudness_mode==='two_pass'?'两遍精准':(j.loudness_mode==='single_pass'?'单遍':(j.loudness_mode==='off'?'关闭':'—'))],
     ['BPM', j.analysis?.tempo_estimate?fmt(j.analysis.tempo_estimate,1)+' BPM':'未检测'],
     ['响度目标', j.lufs_target!=null?fmt(j.lufs_target,1)+' LUFS':'—'],
@@ -543,16 +553,18 @@ function showResult(j){
     ['真峰值目标', j.tp_target!=null?fmt(j.tp_target,1)+' dBTP':'—'],['质检', (j.qc_notes||[]).join('；')||'—']
   ].map(([k,v])=>`<div class="stat"><span style="color:var(--muted)">${k}</span><b style="font-size:13px">${v}</b></div>`).join('');
   const base = '/file/' + j.id + '/';
+  const cmpName = j.outputs.flac || j.outputs.mp3;
   $('wavPlayer').src = base + j.outputs.wav;
-  $('mp3Player').src = base + j.outputs.mp3;
+  $('flacPlayer').src = base + cmpName;
   abLoad(j);
   $('spectrumBox').innerHTML = '点下方按钮生成频谱图';
   const ex = '/export/' + j.id + '/';
   const exNames = j.export_files || {};
+  const hasFlac = !!exNames.flac;
   $('downloads').innerHTML =
-    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${exNames.mp3||'—'}</div>` +
+    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${exNames.flac||exNames.mp3||'—'}</div>` +
     `<a class="dl" href="${ex}wav" title="${exNames.wav||''}">↓ 下载 WAV</a>` +
-    `<a class="dl" href="${ex}mp3" title="${exNames.mp3||''}">↓ 下载 MP3</a>` +
+    `<a class="dl" href="${ex}flac" title="${exNames.flac||exNames.mp3||''}">↓ 下载 ${hasFlac ? 'FLAC' : 'MP3（旧任务）'}</a>` +
     `<a class="dl" href="${ex}report" title="${exNames.report||''}">↓ 下载报告</a>` +
     `<button class="ghost" id="openAudacity" style="margin-top:8px">在 Audacity 中打开 WAV（人工微调）</button>`;
   $('report').textContent = j.report || j.error || '';
@@ -604,7 +616,7 @@ function abLoad(j){
   abO.pause(); abC.pause();
   abSpeed = j.speed || 1.18;
   abO.src = '/original/' + j.id;
-  abC.src = '/file/' + j.id + '/' + j.outputs.mp3;
+  abC.src = '/file/' + j.id + '/' + (j.outputs.flac || j.outputs.mp3);
   $('abState').textContent = '已载入成品，可同步试听';
   $('abSeek').value = 0;
   abPaint();
@@ -747,7 +759,7 @@ function pollBatch(){
     $('batchList').innerHTML=b.items.map(it=>{
       const badge=it.status==='done'?'<span class="badge ok">完成</span>':it.status==='warning'?'<span class="badge warn">警告</span>':it.status==='failed'?'<span class="badge err">失败</span>':'<span class="badge">'+((it.status||'')+' '+(it.progress||0)+'%')+'</span>';
       let dl='';
-      if(it.outputs){ const base='/export/'+it.id+'/'; const names=it.export_files||{}; dl=` <a class="dl" href="${base}mp3" title="${names.mp3||''}">↓ MP3</a><a class="dl" href="${base}wav" title="${names.wav||''}">↓ WAV</a>`; }
+      if(it.outputs){ const base='/export/'+it.id+'/'; const names=it.export_files||{}; dl=` <a class="dl" href="${base}flac" title="${names.flac||''}">↓ FLAC</a><a class="dl" href="${base}wav" title="${names.wav||''}">↓ WAV</a>`; }
       return `<div class="stat" style="margin-bottom:8px">${badge} <b style="display:inline;font-size:13px">${it.input_name||it.id}</b>${it.error?' <span style="color:var(--err);font-size:12px">'+it.error+'</span>':''}${dl}</div>`;
     }).join('');
     if(b.status==='done'){ batchFiles=[]; $('batchStart').disabled=false; }
@@ -863,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
             public = {
                 k: job.get(k) for k in (
                     "id", "status", "progress", "message", "analysis", "speed",
-                    "semitones", "tp_target", "mp3_kbps", "mp3_bitrate", "output_duration",
+                    "semitones", "tp_target", "flac_kbps", "flac_level", "output_duration",
                     "outputs", "report", "error", "qc_notes", "qc_pass", "match_result",
                     "loudness_mode", "lufs_target", "loudness_standard", "speed_standard",
                     "engine", "extra_semitones", "linked_semitones",
@@ -903,7 +915,7 @@ class Handler(BaseHTTPRequestHandler):
             if not path.exists():
                 self._send(404, b"not found", "text/plain")
                 return
-            ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            ctype = audio_ctype(path.name)
             self._serve_audio(path, ctype)
             return
         if u.path == "/api/audacity":
@@ -920,7 +932,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"not found", "text/plain")
                 return
             job_id, kind = parts
-            if kind not in {"wav", "mp3", "report"}:
+            if kind not in {"wav", "flac", "mp3", "report"}:
                 self._send(404, b"not found", "text/plain")
                 return
             with core.LOCK:
@@ -928,7 +940,10 @@ class Handler(BaseHTTPRequestHandler):
             if not job:
                 self._send(404, b"not found", "text/plain")
                 return
-            name = (job.get("export_files") or {}).get(kind)
+            files = job.get("export_files") or {}
+            name = files.get(kind)
+            if not name and kind == "flac":
+                name = files.get("mp3")  # 旧任务只有 mp3，直接回退
             if not name:
                 self._send(404, b"not found", "text/plain")
                 return
@@ -936,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
             if not path.exists():
                 self._send(404, b"not found", "text/plain")
                 return
-            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            ctype = audio_ctype(name)
             self._serve_audio(path, ctype, download_name=name)
             return
         if u.path.startswith("/file/"):
@@ -945,7 +960,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"not found", "text/plain")
                 return
             job_id, name = parts
-            allowed = {"nightcore_version.wav", "nightcore_version.mp3", "nightcore_report.txt"}
+            allowed = {"nightcore_version.wav", "nightcore_version.flac",
+                       "nightcore_version.mp3", "nightcore_report.txt"}
             if name not in allowed:
                 self._send(404, b"not found", "text/plain")
                 return
@@ -953,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
             if not path.exists():
                 self._send(404, b"not found", "text/plain")
                 return
-            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            ctype = audio_ctype(name)
             self._serve_audio(path, ctype)
             return
         if u.path == "/api/exportdir":
@@ -1026,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
                     "lufs_target": body.get("lufs_target", -16.0),
                     "engine": body.get("engine", "rubberband"),
                     "extra_semitones": body.get("extra_semitones", 0.0),
-                    "mp3_bitrate": body.get("mp3_bitrate", "vbr"),
+                    "flac_level": body.get("flac_level", 5),
                 }
                 batch_id = core.start_batch(job_ids, params)
                 self._json({"ok": True, "batch_id": batch_id})
@@ -1059,7 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
                     "lufs_target": body.get("lufs_target", -16.0),
                     "engine": body.get("engine", "rubberband"),
                     "extra_semitones": body.get("extra_semitones", 0.0),
-                    "mp3_bitrate": body.get("mp3_bitrate", "vbr"),
+                    "flac_level": body.get("flac_level", 5),
                 }
                 core.start_job(job_id, params)
                 self._json({"ok": True, "job_id": job_id})
@@ -1085,7 +1101,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "请求格式错误"}, 400)
                 return
             try:
-                self._json({"ok": True, **core.open_result_file(body.get("job", ""), body.get("kind", "mp3"))})
+                self._json({"ok": True, **core.open_result_file(body.get("job", ""), body.get("kind", "flac"))})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:  # noqa: BLE001
