@@ -512,7 +512,7 @@ def _spectrum_for_job(job_id: str) -> dict:
 
 
 def match_reference(original_path: Path, reference_path: Path,
-                    lo: float = 1.0, hi: float = 1.35) -> dict:
+                    lo: float = 1.0, hi: float = 1.5) -> dict:
     """反推参考音频相对原版的变速倍率。
 
     对每个候选倍率 r，把参考音频按 1/r 反向变速变调还原后，与原版做

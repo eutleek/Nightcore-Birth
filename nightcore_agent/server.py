@@ -69,6 +69,9 @@ label.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(
 .text-input{width:100%;font:13px/1.3 var(--font);color:var(--ink);padding:10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);transition:border-color .15s,box-shadow .15s}
 .text-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(84,87,214,.14);outline:none}
 .btn-sm{font-size:13px;padding:9px 14px}
+.ref-row{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap}
+.file-native{display:none}
+.match-result{display:flex;flex-direction:column;gap:6px}
 .audio-block{margin-top:var(--s-4)}
 .audio-label{font-size:13px;color:var(--muted);margin-bottom:5px}
 .audio-label-2{margin-top:var(--s-3)}
@@ -219,13 +222,14 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
   <div class="card" data-pane="ref">
     <h2><span class="num">3</span>参考音频匹配（可选）</h2>
     <p class="sub" style="margin:0 0 12px;font-size:13px">上传别人做好的 Nightcore，自动反推它的速度倍率与音高变化，一键复刻。需先上传原版。</p>
-    <div class="row">
-      <label class="field">参考音频
-        <input type="file" id="refFile" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm" style="font-size:13px">
-      </label>
-      <button class="ghost" id="matchBtn" disabled>反推参数</button>
+    <div class="ref-row">
+      <input type="file" id="refFile" class="file-native" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
+      <button class="ghost" id="refPick" type="button">选择参考音频</button>
+      <div class="file-chip" id="refInfo">尚未选择</div>
+      <button id="matchBtn" type="button">反推参数</button>
     </div>
-    <div id="matchBox" class="stat hide" style="margin-top:12px"></div>
+    <div class="msg" id="refMsg" style="margin-top:var(--s-2)">需先在「转换」页上传原版，再选参考音频。</div>
+    <div id="matchBox" class="stat hide" style="margin-top:var(--s-3)"></div>
   </div>
 
   <div class="card" id="paramsCard" data-pane="params">
@@ -560,29 +564,33 @@ async function upload(file){
     $('fileInfo').textContent = '已选择：' + file.name + '（' + (file.size/1048576).toFixed(2) + ' MB）';
     $('fileInfo').classList.remove('hide');
     setStartEnabled(true);
-    $('matchBtn').disabled = !refId;
     setMsg('就绪，点击“开始转换”');
+    if(refId) setRefMsg('原版与原参考音频都已就绪，可以反推参数。');
   }catch(e){ setMsg('上传失败：' + e.message); }
 }
 
+const setRefMsg = txt => { $('refMsg').textContent = txt; };
+$('refPick').onclick = () => $('refFile').click();
 $('refFile').addEventListener('change', async e => {
   const f = e.target.files[0];
   if(!f) return;
-  setMsg('正在上传参考音频…');
+  $('refInfo').textContent = f.name;
+  setRefMsg('正在上传参考音频…');
   try{
     const r = await fetch('/api/reference', {method:'POST', headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(f.name)}, body:f});
     const j = await r.json();
     if(!j.ok) throw new Error(j.error || '上传失败');
     refId = j.ref_id;
-    $('matchBtn').disabled = !jobId;
-    setMsg('参考音频就绪' + (jobId ? '，点击“反推参数”' : '，请先上传原版'));
-  }catch(err){ setMsg('参考音频上传失败：' + err.message); }
+    setRefMsg(jobId ? '参考音频已就绪，点「反推参数」开始扫描。' : '参考音频已就绪；还需先把原版上传到「转换」页。');
+  }catch(err){ setRefMsg('参考音频上传失败：' + err.message); }
 });
 
 $('matchBtn').addEventListener('click', async () => {
-  if(!jobId || !refId) return;
-  $('matchBtn').disabled = true;
-  setMsg('正在反推参数（互相关扫描，约需数十秒）…');
+  if(!refId){ setRefMsg('先点「选择参考音频」，选一个别人做好的 Nightcore。'); return; }
+  if(!jobId){ setRefMsg('原版还没上传。请在「转换」页上传这首歌的原版，再回来反推。'); return; }
+  const btn = $('matchBtn');
+  btn.disabled = true; btn.textContent = '反推中…';
+  setRefMsg('正在反推（互相关扫描 1.00–1.50 倍，约需数十秒）…');
   try{
     const r = await fetch('/api/match', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({job_id:jobId,ref_id:refId})});
     const j = await r.json();
@@ -592,17 +600,18 @@ $('matchBtn').addEventListener('click', async () => {
       `<span style="font-size:12px;color:var(--muted)">相关系数 ${m.correlation} · 可信度 ${m.confidence} · ${m.message}</span>` +
       `<button class="ghost" id="applyBtn" style="margin-top:8px">一键填入参数</button>`;
     $('matchBox').classList.remove('hide');
-    setMsg('反推完成');
+    setRefMsg('反推完成。结果可信度低时，多半是两首不是同一首歌。');
     $('applyBtn').onclick = () => {
       $('speed').value = m.speed;
       $('pitchLink').checked = true;
       $('extraPitch').value = '0';
       $('preset').value = 'custom';
       updatePitchDisplay();
-      setMsg('已填入参数：' + m.speed.toFixed(2) + 'x / ' + m.semitones + ' 半音，可微调后转换');
+      setRefMsg('已填入参数：' + m.speed.toFixed(2) + 'x / ' + m.semitones + ' 半音，可在「转换参数」页微调后开始转换。');
+      setPane('params');
     };
-  }catch(err){ setMsg('反推失败：' + err.message); }
-  $('matchBtn').disabled = false;
+  }catch(err){ setRefMsg('反推失败：' + err.message); }
+  btn.disabled = false; btn.textContent = '反推参数';
 });
 
 async function startJob(){
