@@ -60,7 +60,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
     <div class="drop" id="drop">
       <input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ncm">
       <div>点击选择文件，或把音频拖到这里</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云，自动解码），原文件不会被修改</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">支持 MP3 / WAV / FLAC / M4A / NCM（网易云），原文件不会被修改</div>
     </div>
     <div id="fileInfo" class="file-chip hide"></div>
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
