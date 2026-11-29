@@ -167,6 +167,31 @@ def open_export_folder(value: str | None = None) -> dict:
     return {"path": str(path)}
 
 
+def open_result_file(job_id: str, kind: str = "mp3") -> dict:
+    """用系统默认程序打开某个任务的成品（优先 mp3，missing 时退回 wav）。"""
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise ValueError("任务不存在")
+        files = dict(job.get("export_files") or {})
+        folder = Path(job.get("export_dir") or EXPORT_DIR)
+    if not files:
+        raise ValueError("该任务还没有导出文件")
+    order = [kind] + [k for k in ("mp3", "wav") if k != kind]
+    for k in order:
+        name = files.get(k)
+        if name and (folder / name).exists():
+            path = folder / name
+            break
+    else:
+        raise ValueError("成品文件已被移动或删除")
+    if hasattr(os, "startfile"):
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+    return {"path": str(path), "kind": path.suffix.lstrip(".")}
+
+
 def _shortcut_dirs() -> list[dict]:
     """文件选择器上的常用位置。"""
     home = Path(os.environ.get("USERPROFILE", str(Path.home())))

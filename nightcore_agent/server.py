@@ -102,7 +102,10 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fc;border:1px sol
 
     <div style="margin-top:16px"><button id="startTop" disabled>开始转换</button></div>
     <div class="progress"><div class="bar" id="topBar"></div></div>
-    <div class="msg" id="topMsg">请先上传音频文件，选好后这里也能直接开始</div>
+    <div class="row" style="margin-top:2px;align-items:center;justify-content:space-between;gap:12px">
+      <div class="msg" id="topMsg" style="margin:0">请先上传音频文件，选好后这里也能直接开始</div>
+      <button class="ghost hide" id="openFileBtn" style="font-size:13px;font-weight:600;padding:7px 14px;white-space:nowrap">打开文件</button>
+    </div>
   </div>
 
   <div class="card">
@@ -269,7 +272,7 @@ const startBtns = ['start', 'startTop'].map(id => $(id));
 function setStartEnabled(on){ startBtns.forEach(b => b.disabled = !on); }
 
 function setMsg(t){ $('msg').textContent = t; $('topMsg').textContent = t; }
-function resetResult(){ $('resultCard').classList.add('hide'); $('analysisCard').classList.add('hide'); $('bar').style.width='0%'; $('topBar').style.width='0%'; }
+function resetResult(){ $('resultCard').classList.add('hide'); $('analysisCard').classList.add('hide'); $('bar').style.width='0%'; $('topBar').style.width='0%'; $('openFileBtn').classList.add('hide'); }
 
 function updatePitchDisplay(){
   const s = parseFloat($('speed').value);
@@ -341,9 +344,7 @@ async function loadExportDir(){
     const j = await (await fetch('/api/exportdir')).json();
     if(!j.ok) return;
     $('exportDirInput').value = j.path;
-    $('exportDirMsg').textContent = j.is_default
-      ? '默认：下载文件夹（' + j.path + '）；成品按「日期_原名_速度_半音」命名'
-      : '当前：' + j.path;
+    $('exportDirMsg').textContent = '';
   }catch(e){}
 }
 async function saveExportDir(path){
@@ -407,6 +408,18 @@ $('openDirBtn').onclick = async () => {
     if(!j.ok) throw new Error(j.error || '打不开文件夹');
     $('exportDirMsg').textContent = '已在资源管理器打开：' + j.path;
   }catch(e){ $('exportDirMsg').textContent = '打开失败：' + e.message; }
+  finally{ setTimeout(() => { btn.disabled = false; }, 800); }
+};
+$('openFileBtn').onclick = async () => {
+  if(!jobId) return;
+  const btn = $('openFileBtn');
+  btn.disabled = true;
+  try{
+    const j = await (await fetch('/api/openfile',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({job:jobId, kind:'mp3'})})).json();
+    if(!j.ok) throw new Error(j.error || '打不开文件');
+    setMsg('已用默认播放器打开：' + j.path.split(/[\\/]/).pop());
+  }catch(e){ setMsg('打开失败：' + e.message); }
   finally{ setTimeout(() => { btn.disabled = false; }, 800); }
 };
 loadExportDir();
@@ -542,6 +555,7 @@ async function poll(){
     setMsg((j.message||'处理中') + ' · ' + (j.progress||0) + '%');
     if(j.analysis) showAnalysis(j.analysis);
     if(['done','warning','failed'].includes(j.status)){
+      $('openFileBtn').classList.toggle('hide', j.status === 'failed' || !jobId);
       showResult(j); setStartEnabled(true); clearInterval(timer); timer=null;
     }else{
       clearInterval(timer); timer=setTimeout(poll,500);
@@ -1037,6 +1051,20 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 self._json({"ok": True, **core.set_export_dir(body.get("path", ""))})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/openfile":
+            try:
+                raw = self.rfile.read(length).decode("utf-8").strip()
+                body = json.loads(raw) if raw else {}
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self._json({"ok": False, "error": "请求格式错误"}, 400)
+                return
+            try:
+                self._json({"ok": True, **core.open_result_file(body.get("job", ""), body.get("kind", "mp3"))})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:  # noqa: BLE001
