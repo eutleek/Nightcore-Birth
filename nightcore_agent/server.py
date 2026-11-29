@@ -65,6 +65,7 @@ label.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(
 .params-row + .params-row{margin-top:var(--s-4)}
 .params-row-4{grid-template-columns:1.15fr .8fr 1fr 1fr}
 .params-row .stat{min-height:0;padding:var(--s-3);justify-content:center}
+.params-row .stat-plan{grid-column:span 2}
 .field-dir{flex:2 1 320px}
 .text-input{width:100%;font:13px/1.3 var(--font);color:var(--ink);padding:10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);transition:border-color .15s,box-shadow .15s}
 .text-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(84,87,214,.14);outline:none}
@@ -143,6 +144,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
   .stat{min-height:0}
   .row > .stat{flex:1 1 100%}
   .params-row,.params-row-4{grid-template-columns:1fr}
+  .params-row .stat-plan{grid-column:auto}
   .tabs{flex-wrap:wrap}
   button{min-height:44px}
   audio{height:44px}
@@ -155,7 +157,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
 <body>
 <div class="wrap">
   <h1>Nightcore Birth</h1>
-  <p class="sub">上传音频，变速变调后导出 FLAC / WAV 无损成品</p>
+  <p class="sub">上传音频，变速变调后按内容量导出 FLAC 或 MP3</p>
 
   <div class="tabs" id="tabBar">
     <button class="tab active" data-pane="upload" type="button">转换</button>
@@ -286,6 +288,16 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
         </select>
       </label>
     </div>
+    <div class="params-row">
+      <label class="field">导出格式
+        <select id="exportFormat">
+          <option value="auto" selected>自动（按源码率与带宽）</option>
+          <option value="flac">FLAC + WAV（无损源）</option>
+          <option value="mp3">仅 MP3（省空间）</option>
+        </select>
+      </label>
+      <div class="stat stat-plan">导出建议 <b id="formatPlan" class="val" style="font-size:13px">上传后自动判断</b></div>
+    </div>
     <div class="checks">
       <label><input type="checkbox" id="pitchLink" checked> 音高与速度联动（传统 Nightcore）</label>
       <label><input type="checkbox" id="normalize" checked> 响度标准化</label>
@@ -374,7 +386,8 @@ const currentParams = () => ({
   lufs_target: parseFloat($('lufs').value),
   engine: $('engine').value,
   extra_semitones: parseFloat($('extraPitch').value),
-  flac_level: parseInt($('flacLevel').value, 10)
+  flac_level: parseInt($('flacLevel').value, 10),
+  export_format: $('exportFormat').value
 });
 
 const startBtns = ['start', 'startTop'].map(id => $(id));
@@ -393,9 +406,10 @@ function updatePitchDisplay(){
   $('extraPitchVal').textContent = (extra>=0?'+':'') + extra.toFixed(1) + ' 半音';
   $('totalPitch').textContent = '总变化 ' + (total>=0?'+':'') + total.toFixed(2) + ' 半音';
 }
-$('speed').addEventListener('input', updatePitchDisplay);
+$('speed').addEventListener('input', () => { updatePitchDisplay(); refreshPlan(); });
 $('extraPitch').addEventListener('input', updatePitchDisplay);
 $('pitchLink').addEventListener('change', updatePitchDisplay);
+$('exportFormat').addEventListener('change', refreshPlan);
 $('tp').addEventListener('input', () => { $('tpVal').textContent = parseFloat($('tp').value).toFixed(1) + ' dBTP'; });
 function syncNormControls(){
   const on = $('normalize').checked;
@@ -629,14 +643,35 @@ async function startJob(){
 startBtns.forEach(b => b.addEventListener('click', startJob));
 
 function fmt(v,d=2){ return (v===null||v===undefined||v==='') ? '—' : (typeof v==='number' ? v.toFixed(d) : v); }
+let lastAnalysis = null;
+function planText(a){
+  if(!a) return '上传后自动判断';
+  const speed = parseFloat($('speed').value) || 1.15;
+  const codec = String(a.codec||'').toLowerCase();
+  const bw = a.bandwidth_khz ? Number(a.bandwidth_khz) : null;
+  const lossless = !!a.lossless || codec.startsWith('pcm_') || codec === 'flac' || codec === 'alac';
+  const kbps = a.source_kbps ? Math.round(Number(a.source_kbps)) : null;
+  if(lossless && (bw === null || bw >= 17.5)) return '无损源 → FLAC + WAV，不损失细节';
+  const after = bw ? Math.min(22.05, bw * speed) : null;
+  const need = after ? Math.min(320, Math.max(96, Math.ceil(after * 8 / 32) * 32)) : (kbps || 128);
+  return (bw ? '真实内容只到 ' + bw.toFixed(1) + ' kHz' : '高频上限未测')
+    + (lossless ? '（无损容器里有损内容）' : (kbps ? ' · ' + kbps + ' kbps 有损' : ''))
+    + (after ? ' · ' + speed.toFixed(2) + 'x 后约 ' + after.toFixed(1) + ' kHz' : '')
+    + ' → 建议 MP3 ' + need + ' kbps，FLAC 无增益';
+}
+function refreshPlan(){ if(lastAnalysis) $('formatPlan').textContent = planText(lastAnalysis); }
 function showAnalysis(a){
   if(!a) return;
+  lastAnalysis = a;
+  const bwTxt = a.bandwidth_khz ? fmt(a.bandwidth_khz,1) + ' kHz' : '未测';
   $('analysisGrid').innerHTML = [
     ['时长', fmt(a.duration,2)+' 秒'],['编码', a.codec||'—'],
     ['采样率', (a.sample_rate||'—')+' Hz'],['声道', a.channels||'—'],
     ['响度', fmt(a.loudness?.integrated_lufs)+' LUFS'],['真峰值', fmt(a.loudness?.true_peak_dbtp)+' dBTP'],
-    ['削波', a.clipping?'检测到':'未检测到'],['节奏估计', a.tempo_estimate?fmt(a.tempo_estimate,1)+' BPM':'未检测']
+    ['削波', a.clipping?'检测到':'未检测到'],['节奏估计', a.tempo_estimate?fmt(a.tempo_estimate,1)+' BPM':'未检测'],
+    ['源码率', a.source_kbps?Math.round(a.source_kbps)+' kbps':'—'],['真实高频上限', bwTxt]
   ].map(([k,v])=>`<div class="stat"><span style="color:var(--muted)">${k}</span><b>${v}</b></div>`).join('');
+  refreshPlan();
   $('analysisCard').classList.remove('hide');
   syncTabs();
 }
@@ -648,8 +683,11 @@ function showResult(j){
     ['速度', fmt(j.speed,3)+'x'],['音高变化', j.semitones!=null?((j.semitones>=0?'+':'')+j.semitones+' 半音'):'—'],
     ['变速引擎', j.engine==='rubberband'?'Rubber Band（高质量）':'FFmpeg asetrate'],
     ['音高微调', j.extra_semitones!=null?((j.extra_semitones>=0?'+':'')+j.extra_semitones+' 半音'):'—'],
-    ['输出时长', fmt(j.output_duration,2)+' 秒'],['FLAC 平均码率', j.flac_kbps?fmt(j.flac_kbps,1)+' kbps':'—'],
-    ['FLAC 压缩级别', j.flac_level!=null?String(j.flac_level)+'（无损）':'—'],
+    ['输出时长', fmt(j.output_duration,2)+' 秒'],
+    ['导出格式', j.export_format==='mp3' ? ('MP3 ' + (j.export_plan?.bitrate_kbps||'') + ' kbps') : 'FLAC（无损）'],
+    ['成品大小', j.export_plan?.actual_mp3_mb ? (j.export_plan.actual_mp3_mb + ' MB')
+      : (j.export_plan?.actual_flac_mb ? (j.export_plan.actual_flac_mb + ' MB') : '—')],
+    ['格式依据', j.export_plan?.reason || '—'],
     ['响度模式', j.loudness_mode==='two_pass'?'两遍精准':(j.loudness_mode==='single_pass'?'单遍':(j.loudness_mode==='off'?'关闭':'—'))],
     ['BPM', j.analysis?.tempo_estimate?fmt(j.analysis.tempo_estimate,1)+' BPM':'未检测'],
     ['响度目标', j.lufs_target!=null?fmt(j.lufs_target,1)+' LUFS':'—'],
@@ -658,18 +696,23 @@ function showResult(j){
     ['真峰值目标', j.tp_target!=null?fmt(j.tp_target,1)+' dBTP':'—'],['质检', (j.qc_notes||[]).join('；')||'—']
   ].map(([k,v])=>`<div class="stat"><span style="color:var(--muted)">${k}</span><b style="font-size:13px">${v}</b></div>`).join('');
   const base = '/file/' + j.id + '/';
-  const cmpName = j.outputs.flac || j.outputs.mp3;
+  const isMp3 = j.export_format === 'mp3';
+  const bitrate = j.export_plan?.bitrate_kbps;
   $('wavPlayer').src = base + j.outputs.wav;
-  $('flacPlayer').src = base + cmpName;
+  $('flacPlayer').src = base + (isMp3 ? j.outputs.mp3 : j.outputs.flac);
+  const label1 = document.querySelector('.audio-label');
+  if(label1) label1.textContent = isMp3 ? 'WAV 试听（内部中间件，不导出）' : 'WAV（无损）';
+  const label2 = document.querySelector('.audio-label-2');
+  if(label2) label2.textContent = isMp3 ? ('MP3 ' + (bitrate||'') + ' kbps（成品）') : 'FLAC（无损压缩）';
   abLoad(j);
   $('spectrumBox').innerHTML = '点下方按钮生成频谱对比图';
   const ex = '/export/' + j.id + '/';
   const exNames = j.export_files || {};
-  const hasFlac = !!exNames.flac;
+  const mainName = isMp3 ? exNames.mp3 : exNames.flac;
   $('downloads').innerHTML =
-    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${exNames.flac||exNames.mp3||'—'}</div>` +
-    `<a class="dl" href="${ex}wav" title="${exNames.wav||''}">↓ 下载 WAV</a>` +
-    `<a class="dl" href="${ex}flac" title="${exNames.flac||exNames.mp3||''}">↓ 下载 ${hasFlac ? 'FLAC' : 'MP3（旧任务）'}</a>` +
+    `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">输出文件夹：${j.export_dir||'—'}<br>固定文件名：${mainName||'—'}</div>` +
+    `<a class="dl" href="${ex}${isMp3?'mp3':'flac'}" title="${mainName||''}">↓ 下载 ${isMp3?'MP3':'FLAC'}</a>` +
+    (isMp3 ? '' : `<a class="dl" href="${ex}wav" title="${exNames.wav||''}">↓ 下载 WAV</a>`) +
     `<a class="dl" href="${ex}report" title="${exNames.report||''}">↓ 下载报告</a>` +
     `<button class="ghost" id="openAudacity" style="margin-top:8px">在 Audacity 中打开 WAV（人工微调）</button>`;
   $('report').textContent = j.report || j.error || '';
@@ -866,7 +909,12 @@ function pollBatch(){
     $('batchList').innerHTML=b.items.map(it=>{
       const badge=it.status==='done'?'<span class="badge ok">完成</span>':it.status==='warning'?'<span class="badge warn">警告</span>':it.status==='failed'?'<span class="badge err">失败</span>':'<span class="badge">'+((it.status||'')+' '+(it.progress||0)+'%')+'</span>';
       let dl='';
-      if(it.outputs){ const base='/export/'+it.id+'/'; const names=it.export_files||{}; dl=` <a class="dl" href="${base}flac" title="${names.flac||''}">↓ FLAC</a><a class="dl" href="${base}wav" title="${names.wav||''}">↓ WAV</a>`; }
+      if(it.outputs){ const base='/export/'+it.id+'/'; const names=it.export_files||{};
+        const mp3 = it.export_format==='mp3';
+        dl = mp3
+          ? ` <a class="dl" href="${base}mp3" title="${names.mp3||''}">↓ MP3</a>`
+          : ` <a class="dl" href="${base}flac" title="${names.flac||''}">↓ FLAC</a><a class="dl" href="${base}wav" title="${names.wav||''}">↓ WAV</a>`;
+      }
       return `<div class="stat" style="margin-bottom:8px">${badge} <b style="display:inline;font-size:13px">${it.input_name||it.id}</b>${it.error?' <span style="color:var(--err);font-size:12px">'+it.error+'</span>':''}${dl}</div>`;
     }).join('');
     if(b.status==='done'){ batchFiles=[]; $('batchStart').disabled=false; }
@@ -986,7 +1034,7 @@ class Handler(BaseHTTPRequestHandler):
                     "outputs", "report", "error", "qc_notes", "qc_pass", "match_result",
                     "loudness_mode", "lufs_target", "loudness_standard", "speed_standard",
                     "engine", "extra_semitones", "linked_semitones",
-                    "export_dir", "export_files",
+                    "export_dir", "export_files", "export_plan", "export_format", "mp3_kbps",
                 ) if k in job
             }
             self._json(public)
@@ -1150,6 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": body.get("engine", "rubberband"),
                     "extra_semitones": body.get("extra_semitones", 0.0),
                     "flac_level": body.get("flac_level", 5),
+                    "export_format": body.get("export_format", "auto"),
                 }
                 batch_id = core.start_batch(job_ids, params)
                 self._json({"ok": True, "batch_id": batch_id})
@@ -1183,6 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": body.get("engine", "rubberband"),
                     "extra_semitones": body.get("extra_semitones", 0.0),
                     "flac_level": body.get("flac_level", 5),
+                    "export_format": body.get("export_format", "auto"),
                 }
                 core.start_job(job_id, params)
                 self._json({"ok": True, "job_id": job_id})

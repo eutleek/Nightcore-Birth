@@ -43,7 +43,8 @@ _PERSIST_KEYS = (
     "decoded_from_ncm", "result_dir", "created_at", "analysis", "speed",
     "engine", "extra_semitones", "linked_semitones", "semitones",
     "tp_target", "lufs_target", "loudness_standard", "speed_standard",
-    "loudness_mode", "flac_level", "flac_kbps", "output_duration", "outputs",
+    "loudness_mode", "flac_level", "flac_kbps", "mp3_kbps", "output_duration",
+    "outputs", "export_format", "export_plan",
     "export_dir", "export_files", "qc_notes", "qc_pass", "report", "error",
     "match_result",
 )
@@ -177,7 +178,7 @@ def open_result_file(job_id: str, kind: str = "flac") -> dict:
         folder = Path(job.get("export_dir") or EXPORT_DIR)
     if not files:
         raise ValueError("该任务还没有导出文件")
-    order = [kind] + [k for k in ("flac", "wav") if k != kind]
+    order = [kind] + [k for k in ("flac", "mp3", "wav") if k != kind]
     for k in order:
         name = files.get(k)
         if name and (folder / name).exists():
@@ -341,6 +342,132 @@ def _stream_from_stderr(stderr: str) -> tuple[str | None, int | None, str | None
     return codec.strip(), int(rate), channels.strip()
 
 
+LOSSLESS_CODECS = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"}
+
+
+def _is_lossless(codec: str | None) -> bool:
+    c = (codec or "").lower()
+    return c.startswith("pcm_") or c in LOSSLESS_CODECS
+
+
+def detect_bandwidth_khz(path: Path, max_seconds: float = 90.0) -> float | None:
+    """估计源音频的真实高频上限（kHz）。
+
+    低码率有损源在编码时就把高频切掉了，升调之后也只是把这段
+    “没有内容”的区间放大，导出 FLAC 不会多出任何细节。
+    """
+    import numpy as np
+
+    sr = 44100
+    x = _pcm(path, None, max_seconds, sr)
+    n_fft = 4096
+    if x.size < n_fft * 8:
+        return None
+    hop = n_fft // 2
+    span = x.size - n_fft
+    frames: list = []
+    for k in range(24):
+        i = int(span * k / 24) if span > 0 else 0
+        w = x[i:i + n_fft] * np.hanning(n_fft)
+        frames.append(np.abs(np.fft.rfft(w)))
+    spec = np.mean(frames, axis=0)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    db = 20 * np.log10(spec + 1e-9)
+    # 5 点平滑，压掉单点噪声
+    kernel = np.ones(5) / 5
+    smooth = np.convolve(db, kernel, mode="same")
+    thr = float(smooth.max()) - 50.0
+    idx = np.where(smooth > thr)[0]
+    if idx.size == 0:
+        return None
+    hi = float(freqs[int(idx[-1])])
+    return round(min(22.05, hi / 1000.0), 1)
+
+
+def pick_mp3_bitrate(src_kbps: float) -> int:
+    """按源码率选 MP3 码率：不低于源码率 98% 的最小标准档。"""
+    steps = (96, 112, 128, 160, 192, 224, 256, 320)
+    for s in steps:
+        if s >= src_kbps * 0.98:
+            return s
+    return 320
+
+
+def plan_export(original: dict, speed: float, want: str = "auto") -> dict:
+    """决定导出格式：无损源给 FLAC，有损源给源码率匹配的 MP3。
+
+    want 取值 auto / flac / mp3。auto 时按源编码与真实带宽判断。
+    """
+    codec = str(original.get("codec") or "")
+    duration = original.get("duration") or 0
+    src_kbps = float(original.get("source_kbps") or 0)
+    bw = original.get("bandwidth_khz")
+    lossless = _is_lossless(codec)
+    # 无损编码但真实内容只到很低频率，多半是低码率源转存的，FLAC 收益为零
+    bandlimited = bw is not None and bw < 17.5
+
+    if want == "flac":
+        fmt = "flac"
+    elif want == "mp3":
+        fmt = "mp3"
+    else:
+        fmt = "flac" if (lossless and not bandlimited) else "mp3"
+
+    after_bw = round(min(22.05, (bw or 22.05) * speed), 1)
+    if fmt == "mp3":
+        need_bw = (after_bw if bw else 22.05) * 8.0
+        need = need_bw if lossless else max(src_kbps * 0.98, need_bw)
+        bitrate = pick_mp3_bitrate(need)
+    else:
+        bitrate = None
+    keep_wav = fmt == "flac"
+
+    sr = int(original.get("sample_rate") or 44100)
+    ch = 2 if str(original.get("channels") or "2").find("stereo") >= 0 else 2
+    wav_mb = sr * ch * 2 * duration / 1024 / 1024 if duration else 0
+    flac_mb = wav_mb * 0.55 if wav_mb else 0
+    mp3_mb = (bitrate or 320) * duration / 8 / 1024 if duration else 0
+
+    if fmt == "flac":
+        reason = f"源为无损编码（{codec}），真实内容到 {bw or 22.05:.1f} kHz，导出 FLAC 不损失任何细节，大小约 {flac_mb:.0f} MB。"
+    elif lossless and bandlimited:
+        reason = (
+            f"源编码是 {codec}，但真实高频只到 {bw:.1f} kHz，很可能是低码率有损源转存的。"
+            f"FLAC 会把这点内容摊成约 {flac_mb:.0f} MB，按内容量导出 {bitrate} kbps MP3 已足够，约 {mp3_mb:.1f} MB。"
+        )
+    else:
+        bw_txt = f"{bw:.1f} kHz" if bw else "未知"
+        reason = (
+            f"源是 {src_kbps:.0f} kbps 有损音频（{codec}），真实高频上限约 {bw_txt}；"
+            f"升调 {speed:.2f}x 后约 {after_bw:.1f} kHz，再往上没有真实内容。"
+            f"FLAC 只会把 {mp3_mb:.1f} MB 撑到约 {flac_mb:.0f} MB，"
+            f"因此按内容量导出 {bitrate} kbps MP3。"
+        )
+
+    return {
+        "format": fmt,
+        "bitrate_kbps": bitrate,
+        "keep_wav": keep_wav,
+        "source_bandwidth_khz": bw,
+        "output_bandwidth_khz": after_bw if bw else None,
+        "est_flac_mb": round(flac_mb, 1),
+        "est_mp3_mb": round(mp3_mb, 1),
+        "reason": reason,
+    }
+
+
+def _encode_mp3(wav_path: Path, mp3_path: Path, bitrate: int | None) -> None:
+    args = ["-y", "-i", str(wav_path), "-c:a", "libmp3lame"]
+    if bitrate:
+        args += ["-b:a", f"{int(bitrate)}k"]
+    else:
+        args += ["-q:a", "1"]
+    args.append(str(mp3_path))
+    proc = _run(args)
+    if proc.returncode != 0:
+        raise RuntimeError(f"MP3 编码失败: {proc.stderr[-800:]}")
+
+
 def _loudnorm_stats(path: Path) -> dict:
     proc = _run(
         [
@@ -432,6 +559,20 @@ def analyze(path: Path, with_bpm: bool = True) -> dict:
         except Exception:  # noqa: BLE001
             bpm = None
 
+    bandwidth = None
+    src_kbps = None
+    if with_bpm and proc.returncode == 0:
+        try:
+            bandwidth = detect_bandwidth_khz(path)
+        except Exception:  # noqa: BLE001
+            bandwidth = None
+        try:
+            size = path.stat().st_size
+            if duration:
+                src_kbps = round(size * 8 / duration / 1000, 1)
+        except OSError:
+            src_kbps = None
+
     return {
         "valid": proc.returncode == 0 and "Audio:" in stderr,
         "duration": duration,
@@ -441,6 +582,9 @@ def analyze(path: Path, with_bpm: bool = True) -> dict:
         "loudness": stats,
         "clipping": clipping,
         "tempo_estimate": bpm,
+        "bandwidth_khz": bandwidth,
+        "source_kbps": src_kbps,
+        "lossless": _is_lossless(codec),
     }
 
 
@@ -602,14 +746,24 @@ def _unique_export_name(stem: str, ext: str) -> str:
 
 
 def export_names(input_name: str, speed: float, semitones: float) -> dict:
-    """按固定格式生成三个导出文件名：日期_原名_速度_半音。"""
+    """按固定格式生成导出文件名：日期_原名_速度_半音。
+
+    四个扩展名共用同一个序号后缀，避免出现 mp3 是 _2、报告是 _3 的错位。
+    """
     refresh_export_dir()
     stem = Path(safe_filename(input_name)).stem
     base = f"{time.strftime('%Y%m%d')}_{stem}_{speed:.2f}x_{semitones:+.2f}半音"
+    exts = (".wav", ".flac", ".mp3", ".txt")
+    suffix = ""
+    i = 2
+    while any((EXPORT_DIR / f"{base}{suffix}{e}").exists() for e in exts):
+        suffix = f"_{i}"
+        i += 1
     return {
-        "wav": _unique_export_name(base, ".wav"),
-        "flac": _unique_export_name(base, ".flac"),
-        "report": _unique_export_name(base, ".txt"),
+        "wav": f"{base}{suffix}.wav",
+        "flac": f"{base}{suffix}.flac",
+        "mp3": f"{base}{suffix}.mp3",
+        "report": f"{base}{suffix}.txt",
     }
 
 
@@ -756,7 +910,7 @@ def _render(input_path: Path, wav_path: Path, flac_path: Path,
             normalize: bool, limit: bool, tp_target: float = -1.5,
             flac_level: int = 5, two_pass: bool = True,
             lufs_target: float = -16.0, engine: str = "asetrate",
-            extra_semitones: float = 0.0) -> str:
+            extra_semitones: float = 0.0, make_flac: bool = True) -> str:
     """渲染 WAV + FLAC，返回本次使用的响度模式（two_pass/single_pass/off）。"""
     measured: dict | None = None
     if normalize and two_pass:
@@ -780,6 +934,9 @@ def _render(input_path: Path, wav_path: Path, flac_path: Path,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"WAV 渲染失败: {proc.stderr[-1200:]}")
+
+    if not make_flac:
+        return mode
 
     level = max(0, min(12, int(flac_level)))
     proc = _run(
@@ -1030,8 +1187,15 @@ def _process(job_id: str, params: dict) -> None:
 
         wav_path = result_dir / "nightcore_version.wav"
         flac_path = result_dir / "nightcore_version.flac"
+        mp3_path = result_dir / "nightcore_version.mp3"
         report_path = result_dir / "nightcore_report.txt"
         refresh_export_dir()
+
+        export_format = str(params.get("export_format", "auto"))
+        if export_format not in ("auto", "flac", "mp3"):
+            export_format = "auto"
+        plan = plan_export(original, speed, export_format)
+        _set(job_id, export_plan=plan)
 
         passed = False
         notes: list[str] = []
@@ -1047,6 +1211,7 @@ def _process(job_id: str, params: dict) -> None:
                 input_path, wav_path, flac_path, sample_rate,
                 current_speed, pitch_link, normalize, limit, tp_target,
                 flac_level, two_pass, lufs_target, engine, extra_semitones,
+                make_flac=(plan["format"] == "flac"),
             )
             _progress(job_id, 65 + attempt * 10, "质检中")
             output = analyze(wav_path, with_bpm=False)
@@ -1060,9 +1225,20 @@ def _process(job_id: str, params: dict) -> None:
         linked_semitones = 12 * math.log2(speed) if pitch_link else 0.0
         semitone_value = linked_semitones + extra_semitones
         output_duration = (last_output or {}).get("duration") if wav_path.exists() else None
+        fmt = plan["format"]
         flac_kbps = None
-        if output_duration and flac_path.exists():
+        mp3_kbps = None
+        if fmt == "flac" and output_duration and flac_path.exists():
             flac_kbps = flac_path.stat().st_size * 8 / output_duration / 1000
+        if fmt == "mp3":
+            _progress(job_id, 80, "编码 MP3")
+            _encode_mp3(wav_path, mp3_path, plan.get("bitrate_kbps"))
+            if output_duration and mp3_path.exists():
+                mp3_kbps = mp3_path.stat().st_size * 8 / output_duration / 1000
+                plan["actual_mp3_mb"] = round(mp3_path.stat().st_size / 1024 / 1024, 1)
+        if fmt == "flac" and flac_path.exists():
+            plan["actual_flac_mb"] = round(flac_path.stat().st_size / 1024 / 1024, 1)
+        _set(job_id, export_plan=plan)
         export_files = export_names(job["input_name"], speed, semitone_value)
 
         lines = [
@@ -1071,8 +1247,10 @@ def _process(job_id: str, params: dict) -> None:
             f"原文件名: {job['input_name']}",
             f"原始时长: {original.get('duration')} 秒",
             f"输出时长: {output_duration} 秒",
-            f"FLAC: 无损，压缩级别 {flac_level}"
-            + (f"，平均码率 {flac_kbps:.1f} kbps" if flac_kbps else ""),
+            ((f"FLAC: 无损，压缩级别 {flac_level}"
+              + (f"，平均码率 {flac_kbps:.1f} kbps" if flac_kbps else "")) if fmt == "flac"
+             else (f"MP3: {plan.get('bitrate_kbps')} kbps CBR"
+                   + (f"，实际 {mp3_kbps:.1f} kbps" if mp3_kbps else ""))),
             f"速度倍率: {speed:.3f}x（{speed_standard_name(speed)}）",
             f"变速引擎: {'Rubber Band（高质量）' if engine == 'rubberband' else 'FFmpeg asetrate（原引擎）'}",
             f"音高变化: {'+' if semitone_value >= 0 else ''}{semitone_value:.2f} 半音"
@@ -1093,27 +1271,36 @@ def _process(job_id: str, params: dict) -> None:
             f"  真峰值: {original.get('loudness', {}).get('true_peak_dbtp')} dBTP",
             f"  是否削波: {'是' if original.get('clipping') else '否'}",
             f"  BPM: {original.get('tempo_estimate') if original.get('tempo_estimate') else '未检测'}",
+            f"  源码率: {original.get('source_kbps') or '—'} kbps",
+            f"  真实高频上限: {original.get('bandwidth_khz') or '未测'} kHz",
+            "",
+            "导出格式决策:",
+            f"  {plan['reason']}",
             "",
             "质检结果:",
             *[f"  - {n}" for n in notes],
             f"  结论: {'PASS' if passed else 'REWORK（已重试 2 次）'}",
             "",
             "临时输出文件:",
-            f"  {wav_path.name}",
-            f"  {flac_path.name}",
+            f"  {wav_path.name}（内部中间件，可在 Audacity 里微调）",
+            *([f"  {flac_path.name}"] if fmt == "flac" else [f"  {mp3_path.name}"]),
             f"  {report_path.name}",
             "",
             "固定格式导出（输出文件夹）:",
             f"  文件夹: {EXPORT_DIR}",
-            f"  FLAC: {export_files['flac']}",
-            f"  WAV: {export_files['wav']}",
+            *([f"  FLAC: {export_files['flac']}"] if fmt == "flac" else [f"  MP3: {export_files['mp3']}"]),
+            *([f"  WAV: {export_files['wav']}"] if plan["keep_wav"] else []),
             f"  报告: {export_files['report']}",
         ]
         report_path.write_text("\n".join(lines), encoding="utf-8")
-        copied = copy_exports(
-            {"wav": wav_path, "flac": flac_path, "report": report_path},
-            export_files,
-        )
+        sources: dict = {"report": report_path}
+        if fmt == "flac":
+            sources["flac"] = flac_path
+        else:
+            sources["mp3"] = mp3_path
+        if plan["keep_wav"]:
+            sources["wav"] = wav_path
+        copied = copy_exports(sources, export_files)
 
         _set(
             job_id,
@@ -1132,12 +1319,14 @@ def _process(job_id: str, params: dict) -> None:
             loudness_mode=loudness_mode,
             flac_level=flac_level,
             flac_kbps=round(flac_kbps, 1) if flac_kbps else None,
+            mp3_kbps=round(mp3_kbps, 1) if mp3_kbps else None,
+            export_format=fmt,
+            export_plan=plan,
             output_duration=output_duration,
-            outputs={
-                "wav": wav_path.name,
-                "flac": flac_path.name,
-                "report": report_path.name,
-            },
+            outputs=dict(
+                {"wav": wav_path.name, "report": report_path.name},
+                **({"flac": flac_path.name} if fmt == "flac" else {"mp3": mp3_path.name}),
+            ),
             export_dir=str(EXPORT_DIR),
             export_files=copied,
             report="\n".join(lines),
