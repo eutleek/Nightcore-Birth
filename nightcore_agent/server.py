@@ -27,12 +27,12 @@ def audio_ctype(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f4f5f9">
-<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#181818">
+<meta name="color-scheme" content="dark light">
 <title>Nightcore Birth</title>
 <style>
 :root{
@@ -152,9 +152,38 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);borde
 @media(max-width:420px){h1{font-size:20px}.card h2{font-size:15px}.wrap{padding:var(--s-4) var(--s-3) 40px}}
 @media(hover:none){.dl,.dir-item,.tab{min-height:44px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+
+/* VS Code Dark Modern / Light Modern theme overrides */
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#1f1f1f;--surface:#202020;--surface-2:#252526;--surface-3:#313131;
+  --ink:#cccccc;--ink-2:#d4d4d4;--muted:#9d9d9d;--line:#3c3c3c;
+  --brand:#0078d4;--brand-2:#0067b8;--brand-weak:rgba(0,120,212,.18);
+  --ok:#3fb950;--ok-bg:rgba(63,185,80,.15);--warn:#d29922;--warn-bg:rgba(210,153,34,.15);--err:#f85149;--err-bg:rgba(248,81,73,.15);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.35),0 4px 14px rgba(0,0,0,.25);
+  --shadow-md:0 10px 32px rgba(0,0,0,.5);
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:#ffffff;--surface:#ffffff;--surface-2:#f8f8f8;--surface-3:#f3f3f3;
+  --ink:#3b3b3b;--ink-2:#4b4b4b;--muted:#6f6f6f;--line:#d4d4d4;
+  --brand:#005fb8;--brand-2:#0078d4;--brand-weak:rgba(0,95,184,.10);
+  --ok:#388a34;--ok-bg:#e6f4ea;--warn:#bf8803;--warn-bg:#fdf3e1;--err:#e51400;--err-bg:#fdeaea;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.06),0 4px 14px rgba(0,0,0,.06);
+  --shadow-md:0 10px 32px rgba(0,0,0,.14);
+}
+html[data-theme="dark"] .drop{background:var(--surface-2);border-color:var(--line)}
+html[data-theme="dark"] .drop:hover,html[data-theme="dark"] .drop.over{background:var(--brand-weak)}
+html[data-theme="dark"] .ghost:hover:not(:disabled),html[data-theme="dark"] .dl:hover{background:#3f3f46}
+html[data-theme="light"] .drop{background:#f8f8f8;border-color:#c8c8c8}
+html[data-theme="light"] .drop:hover,html[data-theme="light"] .drop.over{background:#eef5fc}
+html[data-theme="light"] .ghost:hover:not(:disabled),html[data-theme="light"] .dl:hover{background:#e8e8e8}
+.theme-toggle{position:fixed;top:14px;right:16px;z-index:60;padding:6px 12px;border-radius:6px;background:var(--surface-3);color:var(--ink-2);border:1px solid var(--line);box-shadow:none;font:600 13px/1.2 var(--font)}
+.theme-toggle:hover:not(:disabled){background:var(--surface-2);filter:none}
 </style>
 </head>
 <body>
+<button id="themeToggle" class="theme-toggle" type="button" title="切换到浅色">浅</button>
 <div class="wrap">
   <h1>Nightcore Birth</h1>
   <p class="sub">上传音频，变速变调后按内容量导出 FLAC 或 MP3</p>
@@ -847,7 +876,7 @@ $('specBtn').onclick = async ()=>{
       const gx=P+f*(W-2*P), label=freqs[Math.min(freqs.length-1,Math.round(f*(freqs.length-1)))];
       return `<line x1="${gx}" y1="${P}" x2="${gx}" y2="${H-P}" stroke="#e3e7f0"/><text x="${gx}" y="${H-P+16}" font-size="10" fill="#68718a" text-anchor="middle">${label>=1000?(label/1000).toFixed(1)+'k':Math.round(label)}</text>`;
     }).join('');
-    $('spectrumBox').innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#fbfcff;border:1px solid var(--line);border-radius:10px">`+
+    $('spectrumBox').innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:10px">`+
       grid+
       `<path d="${path(a)}" fill="none" stroke="#9aa3b8" stroke-width="2" stroke-dasharray="5 4"/>`+
       `<path d="${path(b)}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>`+
@@ -930,6 +959,27 @@ $('cleanupBtn').onclick = async () => {
   }catch(e){ $('cleanupMsg').textContent = '清理失败：' + e.message; }
   finally{ $('cleanupBtn').disabled = false; }
 };
+</script>
+<script>
+(function(){
+  var root = document.documentElement;
+  var btn = document.getElementById('themeToggle');
+  function readTheme(){
+    var m = document.cookie.match(/(?:^|;\s*)diandian_theme=(dark|light)/);
+    if(m) return m[1];
+    try{ var s = localStorage.getItem('diandian_theme'); if(s==='light'||s==='dark') return s; }catch(e){}
+    return 'dark';
+  }
+  function applyTheme(theme){
+    root.dataset.theme = theme;
+    try{ localStorage.setItem('diandian_theme', theme); }catch(e){}
+    document.cookie = 'diandian_theme=' + theme + '; path=/; max-age=31536000; SameSite=Lax';
+    btn.textContent = theme === 'dark' ? '浅' : '深';
+    btn.title = theme === 'dark' ? '切换到浅色' : '切换到深色';
+  }
+  applyTheme(readTheme());
+  btn.addEventListener('click', function(){ applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); });
+})();
 </script>
 </body>
 </html>
