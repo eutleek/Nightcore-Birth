@@ -48,7 +48,7 @@ HTML = r"""<!DOCTYPE html>
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
 }
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;scrollbar-gutter:stable both-edges}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--font);-webkit-font-smoothing:antialiased}
 .wrap{max-width:920px;margin:0 auto;padding:var(--s-8) var(--s-5) 64px;padding-left:max(var(--s-5),env(safe-area-inset-left));padding-right:max(var(--s-5),env(safe-area-inset-right))}
 h1{font-size:clamp(22px,3.2vw,30px);line-height:1.25;margin:0 0 var(--s-1);letter-spacing:-.4px}
