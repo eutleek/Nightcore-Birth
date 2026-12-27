@@ -27,11 +27,11 @@ def audio_ctype(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#181818">
+<meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="dark light">
 <title>Nightcore Birth</title>
 <style>
@@ -183,7 +183,7 @@ html[data-theme="light"] .ghost:hover:not(:disabled),html[data-theme="light"] .d
 </style>
 </head>
 <body>
-<button id="themeToggle" class="theme-toggle" type="button" title="切换到浅色">浅</button>
+<button id="themeToggle" class="theme-toggle" type="button" title="切换到深色">深</button>
 <div class="wrap">
   <h1>Nightcore Birth</h1>
   <p class="sub">上传音频，变速变调后按内容量导出 FLAC 或 MP3</p>
@@ -964,20 +964,14 @@ $('cleanupBtn').onclick = async () => {
 (function(){
   var root = document.documentElement;
   var btn = document.getElementById('themeToggle');
-  function readTheme(){
-    var m = document.cookie.match(/(?:^|;\s*)diandian_theme=(dark|light)/);
-    if(m) return m[1];
-    try{ var s = localStorage.getItem('diandian_theme'); if(s==='light'||s==='dark') return s; }catch(e){}
-    return 'dark';
-  }
+  var meta = document.querySelector('meta[name="theme-color"]');
   function applyTheme(theme){
     root.dataset.theme = theme;
-    try{ localStorage.setItem('diandian_theme', theme); }catch(e){}
-    document.cookie = 'diandian_theme=' + theme + '; path=/; max-age=31536000; SameSite=Lax';
+    if(meta) meta.content = theme === 'dark' ? '#181818' : '#ffffff';
     btn.textContent = theme === 'dark' ? '浅' : '深';
     btn.title = theme === 'dark' ? '切换到浅色' : '切换到深色';
   }
-  applyTheme(readTheme());
+  applyTheme('light');
   btn.addEventListener('click', function(){ applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); });
 })();
 </script>
